@@ -15,6 +15,7 @@ import re
 import tempfile
 from pathlib import Path
 
+import altair as alt
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 import numpy as np
@@ -23,7 +24,7 @@ import streamlit as st
 import yaml
 
 from forecast_demanda import (
-    datos, dotacion, evaluacion, eventos, fechas_especiales, graficos, pronostico, reportes, resumen,
+    datos, dotacion, evaluacion, eventos, fechas_especiales, graficos, productos, pronostico, reportes, resumen,
 )
 from forecast_demanda.adaptadores import csv_generico
 from forecast_demanda.config import config_desde_dict
@@ -53,6 +54,28 @@ NINGUNA = "(ninguna)"
 PAISES = {
     "UY": "Uruguay", "AR": "Argentina", "BR": "Brasil", "CL": "Chile", "CO": "Colombia", "EC": "Ecuador",
     "ES": "España", "MX": "México", "PE": "Perú", "PY": "Paraguay", "GB": "Reino Unido", "US": "Estados Unidos",
+}
+# Datos por producto de las demos, para la pestaña "Qué se vende y cuándo".
+DEMO_PRODUCTOS = {
+    "panaderia_edimburgo": (
+        "ventas_ejemplo.csv",
+        {"fecha": "Fecha", "hora": "Hora", "ticket_id": "Ticket", "producto": "Producto"},
+        "%d/%m/%Y %H:%M",
+    ),
+    "demo_uci": (
+        "demo_uci_productos.parquet",
+        {"fecha_hora": "InvoiceDate", "ticket_id": "Invoice", "producto": "StockCode", "descripcion": "Description",
+         "cantidad": "Quantity", "importe": "Importe", "lugar": "Country"},
+        None,
+    ),
+}
+COLUMNAS_PRODUCTO = {
+    "producto": "Producto o código",
+    "descripcion": "Descripción del producto",
+    "familia": "Familia o categoría",
+    "cantidad": "Cantidad vendida",
+    "importe": "Importe de la línea",
+    "precio": "Precio unitario",
 }
 USAR_FECHAS = {
     "auto": "Solo si mejoran el pronóstico (recomendado)",
@@ -136,6 +159,31 @@ def tabla_con_variables(serie: pd.DataFrame, config_texto: str) -> pd.DataFrame:
     return pronostico._con_features(serie, config_desde_dict(yaml.safe_load(config_texto), RAIZ))
 
 
+@st.cache_data(show_spinner=False, ttl=TTL, max_entries=10)
+def ventas_por_producto(clave: str, contenido: bytes | None, nombre: str, columnas: dict, formato: str | None):
+    """Ventas en el formato de `productos.py`. `clave` identifica la caché (demo o archivo)."""
+    if contenido is None:
+        ruta = RAIZ / "datos_demo" / nombre
+        crudo = pd.read_parquet(ruta) if nombre.endswith(".parquet") else pd.read_csv(ruta, sep=";")
+    else:
+        crudo = leer_archivo(contenido, nombre)
+    return productos.preparar(crudo, columnas, formato or None)
+
+
+def barras(tabla: pd.DataFrame, etiqueta: str, valor: str, titulo: str, formato: str = ",.0f"):
+    """Barras horizontales ordenadas de mayor a menor."""
+    return (
+        alt.Chart(tabla)
+        .mark_bar(color=graficos.RAMPA_NARANJA[3], cornerRadiusEnd=4)
+        .encode(
+            x=alt.X(f"{valor}:Q", title=titulo, axis=alt.Axis(format=formato)),
+            y=alt.Y(f"{etiqueta}:N", sort="-x", title=None, axis=alt.Axis(labelLimit=200, labelOverlap=False)),
+            tooltip=[alt.Tooltip(f"{etiqueta}:N", title="Nombre"), alt.Tooltip(f"{valor}:Q", title=titulo, format=formato)],
+        )
+        .properties(height=alt.Step(26))  # una fila de 26 px por barra: entran todas las etiquetas
+    )
+
+
 def editor_de_eventos() -> pd.DataFrame:
     """Sección para cargar eventos cerca del local. Devuelve la tabla ya validada."""
     st.caption(
@@ -204,6 +252,12 @@ PISTAS = {
     "ticket_id": ["ticket", "factura", "invoice", "pedido", "boleta", "comprobante", "transac", "orden"],
     "cantidad": ["cliente", "cantidad", "tickets", "ventas", "total", "count"],
     "sucursal": ["sucursal", "local", "tienda", "store", "branch", "punto de venta"],
+    "producto": ["producto", "articulo", "artículo", "item", "sku", "codigo", "código", "stockcode", "product"],
+    "descripcion": ["descrip", "detalle", "nombre del producto"],
+    "familia": ["familia", "categor", "rubro", "departamento", "grupo", "family"],
+    "unidades": ["cantidad", "unidades", "qty", "quantity", "cant"],
+    "importe": ["importe", "monto", "subtotal", "total", "amount"],
+    "precio": ["precio", "price", "unitario"],
 }
 
 
@@ -405,6 +459,25 @@ else:
         )
         if sucursal != NINGUNA:
             columnas["sucursal"] = sucursal
+        columnas_producto = None
+        if tipo == POR_VENTA:
+            with st.sidebar.expander("Columnas de producto (opcional)"):
+                st.caption("Para la pestaña **Qué se vende y cuándo**. Con el producto alcanza; el resto suma detalle.")
+                elegidas = {}
+                opciones_producto = [NINGUNA] + columnas_archivo
+                ocupadas = tuple(columnas.values())
+                for clave, etiqueta in COLUMNAS_PRODUCTO.items():
+                    pista = adivinar(columnas_archivo, "unidades" if clave == "cantidad" else clave, ocupadas)
+                    valor = st.selectbox(etiqueta, opciones_producto, index=indice(opciones_producto, pista), key=f"col_{clave}")
+                    if valor != NINGUNA:
+                        elegidas[clave] = valor
+                        ocupadas += (valor,)
+                if elegidas.get("producto") or elegidas.get("descripcion"):
+                    columnas_producto = {
+                        **{k: v for k, v in columnas.items() if k in ("fecha", "hora", "fecha_hora", "ticket_id")},
+                        **elegidas,
+                        **({"lugar": columnas["sucursal"]} if "sucursal" in columnas else {}),
+                    }
         formato_fecha = st.sidebar.text_input(
             "Formato de fecha (opcional)", placeholder="%d/%m/%Y %H:%M",
             help="Déjalo vacío para detectarlo solo (día antes que mes). "
@@ -784,8 +857,8 @@ else:
     c3.metric("Horas cortas de personal", "—", help="Hace falta más historia para probar el plan con semanas pasadas.")
     c4.metric("Pico de personas", int(del_local["personas_sugeridas"].max()))
 
-pestana_plan, pestana_demanda, pestana_modelo, pestana_descargas = st.tabs(
-    ["👥 Plan de personal", "📅 Cuándo llegan", "🎯 ¿Qué tan bien pronostica?", "⬇️ Descargas"]
+pestana_plan, pestana_demanda, pestana_productos, pestana_modelo, pestana_descargas = st.tabs(
+    ["👥 Plan de personal", "📅 Cuándo llegan", "🛒 Qué se vende y cuándo", "🎯 ¿Qué tan bien pronostica?", "⬇️ Descargas"]
 )
 
 # Plan de personal -------------------------------------------------------------
@@ -1025,6 +1098,239 @@ with pestana_modelo:
                 "(`HistGradientBoostingRegressor` de scikit-learn) con variables de calendario y de semanas "
                 "anteriores. Se elige el de menor WAPE."
             )
+
+# Qué se vende y cuándo ------------------------------------------------------------
+def tabla_calor(tabla: pd.DataFrame, decimales: int = 0, sufijo: str = ""):
+    """Tabla coloreada con la rampa naranja (más oscuro = más venta), con coma decimal."""
+    mapa = LinearSegmentedColormap.from_list("naranjas", graficos.RAMPA_NARANJA)
+    return tabla.style.background_gradient(cmap=mapa, axis=None, text_color_threshold=0.45).format(
+        lambda v: f"{v:,.{decimales}f}".replace(",", " ").replace(".", ",").replace(" ", ".") + sufijo
+    )
+
+
+def excel_productos(hojas: dict[str, pd.DataFrame]) -> bytes:
+    salida = io.BytesIO()
+    with pd.ExcelWriter(salida, engine="openpyxl") as excel:
+        for nombre, tabla in hojas.items():
+            tabla.to_excel(excel, sheet_name=nombre[:31], index=False)
+            for columna in excel.sheets[nombre[:31]].columns:
+                ancho = max(len(str(c.value or "")) for c in columna)
+                excel.sheets[nombre[:31]].column_dimensions[columna[0].column_letter].width = min(max(ancho + 2, 10), 50)
+    return salida.getvalue()
+
+
+def mostrar_productos(ventas: pd.DataFrame, clave: str) -> None:
+    como_leo(
+        "- Arriba eliges el período, los días, la franja y el lugar: todo lo de la pestaña usa ese filtro.\n"
+        "- Las **familias** agrupan productos parecidos. Si tus datos no las traen, se arman por palabras de la "
+        "descripción y las puedes corregir en **Familias de productos**.\n"
+        "- En los mapas de calor, cada celda es el **promedio por semana** de ese día y hora: más oscuro, más venta.\n"
+        "- **Suben y bajan** compara las últimas 4 semanas con las 4 anteriores."
+    )
+    with st.expander("Familias de productos (puedes corregirlas)"):
+        st.caption(
+            "Cada producto va en una familia. Si tus datos no la traen, se propone una por palabras de la descripción "
+            "(es un punto de partida: revísala). También puedes subir una tabla con las columnas producto y familia."
+        )
+        subida = st.file_uploader("Subir tabla producto → familia (CSV)", type=["csv"], key="familias_csv")
+        familias = productos.tabla_familias(ventas)
+        if subida is not None:
+            propia = pd.read_csv(subida, sep=None, engine="python")
+            propia.columns = [str(c).strip().lower() for c in propia.columns]
+            if {"producto", "familia"} <= set(propia.columns):
+                mapa = propia.drop_duplicates("producto").set_index(propia["producto"].astype(str))["familia"]
+                familias["familia"] = familias["producto"].map(mapa).fillna(familias["familia"])
+            else:
+                st.error("La tabla necesita las columnas producto y familia.")
+        familias = st.data_editor(
+            familias, hide_index=True, width="stretch", height=260, disabled=["producto", "unidades"],
+            key=f"familias_{clave}_{subida.file_id if subida is not None else ''}",
+            column_config={
+                "producto": "Producto", "unidades": st.column_config.NumberColumn("Unidades", format="%d"),
+                "familia": st.column_config.TextColumn("Familia", help="Escribe la familia, por ejemplo Bebidas."),
+            },
+        )
+        st.download_button(
+            "Descargar tabla de familias (CSV)", familias[["producto", "familia"]].to_csv(index=False).encode("utf-8"),
+            "familias.csv", "text/csv",
+        )
+    ventas = productos.con_familias(ventas, familias)
+
+    # Filtros.
+    inicio, fin = ventas["fecha"].min().date(), ventas["fecha"].max().date()
+    f1, f2 = st.columns(2)
+    rango = f1.date_input("Período", (inicio, fin), min_value=inicio, max_value=fin, format="DD/MM/YYYY")
+    desde, hasta = (rango if isinstance(rango, tuple) and len(rango) == 2 else (inicio, fin))
+    dias = f2.multiselect(
+        "Días de la semana", list(range(7)), format_func=lambda d: graficos.NOMBRES_DIA[d],
+        placeholder="Todos", help="Déjalo vacío para ver todos los días.",
+    )
+    f3, f4 = st.columns(2)
+    hora_min, hora_max = int(ventas["hora"].min()), int(ventas["hora"].max()) + 1
+    horas = f3.slider("Franja horaria", hora_min, hora_max, (hora_min, hora_max), format="%d h")
+    lugares = None
+    if "lugar" in ventas and ventas["lugar"].nunique() > 1:
+        lugares = f4.multiselect("Lugar", sorted(ventas["lugar"].unique()), placeholder="Todos")
+    medida = "cantidad"
+    if "importe" in ventas and ventas["importe"].notna().any():
+        medida = f4.radio("Medir en", ["cantidad", "importe"], horizontal=True,
+                          format_func=lambda m: "Unidades" if m == "cantidad" else "Importe")
+    nombre_medida = "Unidades" if medida == "cantidad" else "Importe"
+    filtradas = productos.filtrar(ventas, desde, hasta, dias, horas, lugares)
+    if filtradas.empty:
+        st.warning("No hay ventas con estos filtros.")
+        return
+
+    with st.container(border=True):
+        st.markdown(" ".join(productos.resumen(filtradas, medida)) or "Hay pocas ventas para resumir.")
+
+    # Ranking.
+    st.markdown(f"**Lo que más se vende** · {nombre_medida.lower()} del período")
+    r1, r2 = st.columns(2)
+    ranking_familias = productos.ranking(filtradas, "familia", medida, 10)
+    ranking_productos = productos.ranking(filtradas, "producto", medida, 10)
+    r1.altair_chart(barras(ranking_familias, "familia", "total", f"{nombre_medida} por familia"), width="stretch")
+    r2.altair_chart(barras(ranking_productos, "producto", "total", f"{nombre_medida} por producto"), width="stretch")
+
+    # Cuándo se vende.
+    st.markdown("**Cuándo se vende cada cosa**")
+    c1, c2 = st.columns([1, 2])
+    por = c1.radio("Ver por", ["familia", "producto"], horizontal=True, format_func=str.capitalize, key=f"cuando_por_{clave}")
+    opciones = productos.ranking(filtradas, por, medida, 50)[por].tolist()
+    elegido = c2.selectbox(por.capitalize(), opciones, key=f"cuando_cual_{clave}")
+    del_elegido = filtradas[filtradas[por] == elegido]
+    franja = productos.franja_principal(del_elegido)
+    if franja:
+        st.caption(f"«{elegido}» se vende sobre todo de {franja[0]} a {franja[1]} h.")
+    mapa = productos.mapa_dia_hora(del_elegido, medida)
+    mapa.index = [graficos.NOMBRES_DIA[d][:3] for d in mapa.index]
+    mapa.columns = [f"{h} h" for h in mapa.columns]
+    st.dataframe(tabla_calor(mapa, 1), width="stretch")
+
+    # Momento del año.
+    st.markdown("**Momento del año**")
+    principales = ranking_familias["familia"].head(5).tolist()
+    semanal = productos.evolucion(filtradas, "familia", medida, grupos=principales)
+    semanal = semanal.reset_index().melt(id_vars="fecha", var_name="Familia", value_name=nombre_medida)
+    st.altair_chart(
+        alt.Chart(semanal).mark_line(strokeWidth=2).encode(
+            x=alt.X("fecha:T", title="Semana", axis=alt.Axis(format="%d/%m/%y")),
+            y=alt.Y(f"{nombre_medida}:Q", title=f"{nombre_medida} por semana"),
+            color=alt.Color("Familia:N", legend=alt.Legend(orient="bottom")),
+            tooltip=["Familia", alt.Tooltip("fecha:T", title="Semana", format="%d/%m/%Y"), nombre_medida],
+        ).properties(height=280),
+        width="stretch",
+    )
+    meses = productos.estacionalidad(filtradas[filtradas["familia"].isin(principales)], "familia", medida)
+    if meses.shape[1] >= 3:
+        nombres_mes = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+        meses.columns = [nombres_mes[m - 1] for m in meses.columns]
+        st.caption("Cada mes frente al mes promedio de la familia: 1,20 es un 20 % más; 0,80, un 20 % menos.")
+        meses.index.name = "Familia"
+        st.dataframe(tabla_calor(meses, 2), width="stretch")
+    pais = config["calendario"].get("pais_feriados")
+    especiales = productos.en_fechas_especiales(filtradas, pais, config["calendario"].get("subdivision_feriados"),
+                                                "familia", medida)
+    if not especiales.empty and especiales.shape[1] > 0:
+        st.caption("En fechas especiales: cuánto cambia la venta diaria frente a un día normal. Con pocos días, tómalo con cautela.")
+        especiales.index.name = "Familia"
+        st.dataframe(
+            especiales.loc[[f for f in principales if f in especiales.index]].style.format(
+                lambda v: "" if pd.isna(v) else f"{v:+.0%}".replace("%", " %")
+            ),
+            width="stretch",
+        )
+
+    # Comparación entre lugares.
+    if "lugar" in filtradas and filtradas["lugar"].nunique() > 1:
+        st.markdown("**Comparación entre lugares** · parte de cada familia en la venta de cada lugar")
+        comparacion = productos.por_lugar(filtradas, "familia", medida)
+        comparacion.index.name = "Lugar"
+        st.dataframe(tabla_calor(comparacion[[f for f in principales if f in comparacion]] * 100, 0, " %"), width="stretch")
+
+    # Suben y bajan.
+    suben, bajan = productos.suben_y_bajan(filtradas, "producto", medida)
+    st.markdown("**Productos que suben y bajan** · últimas 4 semanas contra las 4 anteriores")
+    s1, s2 = st.columns(2)
+    for columna, tabla_cambio, titulo in ((s1, suben, "📈 Suben"), (s2, bajan, "📉 Bajan")):
+        columna.markdown(titulo)
+        if tabla_cambio.empty:
+            columna.caption("Ninguno con un cambio claro.")
+            continue
+        columna.dataframe(
+            tabla_cambio.assign(cambio=tabla_cambio["cambio"].map(
+                lambda v: "nuevo" if pd.isna(v) else f"{v:+.0%}".replace("%", " %")
+            ))[["producto", "anterior", "actual", "cambio"]].rename(columns={
+                "producto": "Producto", "anterior": "Antes", "actual": "Ahora", "cambio": "Cambio"}),
+            hide_index=True, width="stretch",
+        )
+
+    # Se compran juntos.
+    juntos = productos.pares(filtradas)
+    if not juntos.empty:
+        st.markdown("**Se compran juntos** · pares más frecuentes en un mismo ticket")
+        st.dataframe(
+            juntos.assign(de_los_tickets_con_a=juntos["de_los_tickets_con_a"].map(lambda v: f"{v:.0%}".replace("%", " %")))
+            .rename(columns={"producto_a": "Si compran", "producto_b": "también llevan", "tickets": "Tickets",
+                             "de_los_tickets_con_a": "De los tickets con el primero"}),
+            hide_index=True, width="stretch",
+        )
+
+    # Pronóstico por familia.
+    st.markdown("**Unidades por familia para la semana siguiente**")
+    futuro = productos.pronostico_familias(ventas)
+    if futuro.get("usar"):
+        st.caption(
+            f"Promedio del mismo día en las últimas 4 semanas. En {futuro['semanas_prueba']} semanas pasadas se "
+            f"equivocó en un {futuro['error_promedio']:.0%}, contra un {futuro['error_baseline']:.0%} de repetir la "
+            "semana anterior: por eso se muestra. Sirve para reponer o preparar mercadería.".replace("%", " %")
+        )
+        tabla_futuro = futuro["pronostico"][[f for f in principales if f in futuro["pronostico"]]].T
+        tabla_futuro.columns = [f"{graficos.NOMBRES_DIA[d.day_of_week][:3]} {d:%d/%m}" for d in tabla_futuro.columns]
+        tabla_futuro.index.name = "Familia"
+        st.dataframe(tabla_futuro.astype(int), width="stretch")
+    elif "error_promedio" in futuro:
+        st.caption(
+            "No se muestra: en las semanas pasadas no le ganó a repetir la semana anterior "
+            f"({futuro['error_promedio']:.0%} contra {futuro['error_baseline']:.0%} de error).".replace("%", " %")
+        )
+    else:
+        st.caption(f"No se muestra: {futuro['motivo']}.")
+
+    st.download_button(
+        "Descargar rankings (Excel)",
+        excel_productos({
+            "Familias": ranking_familias.rename(columns={"familia": "Familia", "total": nombre_medida, "parte": "Parte"}),
+            "Productos": productos.ranking(filtradas, "producto", medida, 200).rename(
+                columns={"producto": "Producto", "total": nombre_medida, "parte": "Parte"}),
+            "Suben": suben, "Bajan": bajan,
+            **({"Se compran juntos": juntos} if not juntos.empty else {}),
+        }),
+        "que_se_vende.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+with pestana_productos:
+    if fuente in DEMOS:
+        archivo_demo, columnas_demo, formato_demo = DEMO_PRODUCTOS[DEMOS[fuente]]
+        datos_productos = ventas_por_producto(DEMOS[fuente], None, archivo_demo, columnas_demo, formato_demo)
+        clave_productos = DEMOS[fuente]
+    elif columnas_producto:
+        try:
+            datos_productos = ventas_por_producto(clave_datos, contenido, archivo.name, columnas_producto, formato_fecha)
+        except Exception as error:  # el mensaje se muestra a quien subió el archivo
+            st.error(f"No se pudieron leer los productos: {error}")
+            datos_productos = None
+        clave_productos = str(hash(contenido))
+    else:
+        datos_productos = None
+    if datos_productos is None or datos_productos.empty:
+        st.info(
+            "Para ver qué se vende y cuándo, tu archivo necesita una fila por producto vendido. Elige la columna del "
+            "producto en **Columnas de producto (opcional)**, en la barra lateral."
+        )
+    else:
+        mostrar_productos(datos_productos, clave_productos)
 
 # Descargas ----------------------------------------------------------------------
 with pestana_descargas:

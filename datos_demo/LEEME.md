@@ -11,3 +11,7 @@ Ventas agregadas por hora (tickets únicos y unidades), generadas con
 - `ventas_ejemplo.csv`: los mismos tickets de la panadería, en el formato típico
   de una exportación de caja (punto y coma, fecha y hora separadas, una fila
   por producto vendido). Sirve para probar la opción "Subir mis ventas" de la app.
+- `demo_uci_productos.parquet`: Online Retail II por producto, reducido para la
+  pestaña "Qué se vende y cuándo": el último año (diciembre 2010 a diciembre 2011),
+  los 300 productos con más importe y sin cancelaciones. Se genera con
+  `python scripts/preparar_demo_productos.py`.

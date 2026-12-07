@@ -16,6 +16,8 @@ La app web permite probarlo con dos demos o con **las ventas de tu propio comerc
 2. **Revisa cómo se leyeron**: período, filas descartadas y por qué, y el horario detectado de cada día, antes de pronosticar.
 3. **Ajusta y descarga**: capacidad por persona o Erlang C, el tipo de plan (ajustado, con margen o prudente), y opcionalmente el costo de una hora de trabajo. Obtienes las horas-persona de la semana, la comparación con una dotación fija y el Excel y el CSV del plan.
 4. **Arma los turnos**: indica a qué hora cambia el turno y la app sugiere cuántas personas poner en cada uno, con lo que cuesta cubrir cada turno con su hora más exigente frente a ajustar hora a hora.
+5. **Marca las fechas especiales**: feriados del país, fechas comerciales (días de cobro, previa de Navidad, Día de la Madre...) y eventos cerca del local, como un partido o una obra.
+6. **Mira qué se vende y cuándo**: si el archivo trae el producto, una pestaña muestra los rankings por producto y familia, a qué hora se vende cada cosa, cómo se mueve en el año, qué productos suben o bajan y cuáles se compran juntos.
 
 También se puede elegir planificar una o dos semanas más adelante, y **descargar la configuración** usada (`mi_comercio.yaml`) para correr lo mismo cada semana con la línea de comandos.
 
@@ -100,6 +102,16 @@ Para comprobar que el sistema no quedó hecho a medida de un solo conjunto de da
 - Con dotación por Erlang C y el margen corregido, el plan con margen deja cortas el 3,0 % de las horas y usa un 18 % menos de horas-persona que poner siempre 2 personas (que en este período no quedó corto nunca).
 
 ---
+
+### Qué se vende y cuándo
+
+La pestaña de productos usa las ventas línea por línea. Las familias se toman de los datos; si no vienen, se proponen por palabras clave de la descripción (en español e inglés) y el usuario las corrige o sube su tabla `producto → familia`. Muestra:
+- rankings de productos y familias, en unidades o importe, con filtros por fecha, día, franja y lugar;
+- un mapa de calor día por hora del producto o la familia elegida;
+- la evolución semanal, un índice por mes y el cambio en feriados y fechas comerciales;
+- la comparación entre lugares, los productos que suben y bajan y los pares que se compran juntos.
+
+**Pronóstico de unidades por familia:** se muestra solo si le gana a repetir la semana anterior en las últimas 8 semanas. En las demos le gana: en la panadería se equivoca en un 23 % contra un 28 % del baseline, y en la tienda online en un 44 % contra un 47 %. Es un promedio simple del mismo día en las 4 semanas anteriores: sirve para preparar mercadería, no reemplaza a un modelo de reposición.
 
 ## Datos y limitaciones
 
@@ -227,6 +239,7 @@ La forma más simple es subir el archivo a la app, revisar cómo se leyó y desc
 │   ├── calendario.py        # horario, feriados, días cerrados
 │   ├── fechas_especiales.py # feriados y fechas comerciales como variables
 │   ├── eventos.py           # eventos del usuario: efecto medido o ajuste manual
+│   ├── productos.py         # qué se vende y cuándo: rankings, familias, pares
 │   ├── datos.py             # serie por hora
 │   ├── features.py          # calendario y rezagos
 │   ├── modelos.py           # baselines y gradient boosting por cuantiles
