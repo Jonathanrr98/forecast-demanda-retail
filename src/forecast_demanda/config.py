@@ -1,0 +1,104 @@
+"""Lectura de la configuración de un comercio (archivo YAML).
+
+Cada comercio tiene su propio YAML en `configs/`. Todo lo que cambia entre
+comercios (fuente de datos, horario, feriados, capacidad del personal) vive
+ahí, de modo que adaptar el sistema no requiere tocar el código.
+"""
+
+from copy import deepcopy
+from pathlib import Path
+
+import yaml
+
+# Valores por defecto. El YAML del comercio solo necesita indicar lo que cambia.
+DEFAULTS = {
+    "nombre": "Comercio",
+    "fuente": {
+        "adaptador": "csv_generico",
+    },
+    "calendario": {
+        # "auto" detecta el horario desde los datos; también se puede indicar
+        # un horario fijo, por ejemplo {"lunes": [8, 18], ...} (abre a las 8,
+        # la última franja que atiende empieza a las 17).
+        "horario": "auto",
+        # Una hora entra al horario si tuvo ventas en al menos esta proporción
+        # de los días abiertos de ese día de la semana.
+        "umbral_horario": 0.5,
+        # Un día de la semana se considera de apertura si tuvo ventas en al
+        # menos esta proporción de las semanas.
+        "umbral_dia_abierto": 0.5,
+        "pais_feriados": None,
+        "dias_cerrados": [],  # fechas puntuales "AAAA-MM-DD"
+    },
+    "demanda": {
+        "variable": "tickets",  # "tickets" (pedidos únicos) o "unidades"
+    },
+    "modelo": {
+        "semanas_prueba": 10,
+        "semanas_historia_minima": 8,
+        "cuantiles": [0.5, 0.8],
+        "semilla": 42,
+    },
+    "dotacion": {
+        "metodo": "capacidad",  # "capacidad" o "erlang_c"
+        "cuantil": 0.8,
+        "dotacion_minima": 1,
+        "clientes_por_persona_hora": 6,
+        # Solo para Erlang C:
+        "minutos_atencion": 8,
+        "nivel_servicio": 0.8,
+        "espera_objetivo_min": 3,
+    },
+    "salidas": {
+        "carpeta_datos": "data/processed",
+        "carpeta_modelos": "modelos",
+        "carpeta_salidas": "outputs",
+        "carpeta_figuras": "reports/figures",
+    },
+}
+
+
+def _combinar(base: dict, cambios: dict) -> dict:
+    """Combina dos diccionarios anidados; `cambios` tiene prioridad."""
+    resultado = deepcopy(base)
+    for clave, valor in cambios.items():
+        if isinstance(valor, dict) and isinstance(resultado.get(clave), dict):
+            resultado[clave] = _combinar(resultado[clave], valor)
+        else:
+            resultado[clave] = valor
+    return resultado
+
+
+def cargar_config(ruta: str | Path) -> dict:
+    """Lee un YAML de configuración y lo completa con los valores por defecto.
+
+    Las rutas relativas de la configuración se interpretan desde la raíz del
+    proyecto (la carpeta que contiene `configs/`).
+    """
+    ruta = Path(ruta)
+    with open(ruta, encoding="utf-8") as archivo:
+        propia = yaml.safe_load(archivo) or {}
+    config = _combinar(DEFAULTS, propia)
+    config["raiz"] = str(ruta.resolve().parent.parent)
+    config["id"] = ruta.stem
+    validar_config(config)
+    return config
+
+
+def validar_config(config: dict) -> None:
+    """Revisa los valores que, si están mal, darían errores confusos después."""
+    if config["demanda"]["variable"] not in ("tickets", "unidades"):
+        raise ValueError("demanda.variable debe ser 'tickets' o 'unidades'.")
+    dotacion = config["dotacion"]
+    if dotacion["metodo"] not in ("capacidad", "erlang_c"):
+        raise ValueError("dotacion.metodo debe ser 'capacidad' o 'erlang_c'.")
+    if dotacion["cuantil"] not in config["modelo"]["cuantiles"]:
+        raise ValueError("dotacion.cuantil tiene que estar en modelo.cuantiles.")
+    if dotacion["clientes_por_persona_hora"] <= 0:
+        raise ValueError("dotacion.clientes_por_persona_hora debe ser positivo.")
+
+
+def ruta_proyecto(config: dict, relativa: str) -> Path:
+    """Convierte una ruta de la configuración en absoluta."""
+    ruta = Path(relativa)
+    return ruta if ruta.is_absolute() else Path(config["raiz"]) / ruta

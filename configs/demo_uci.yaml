@@ -1,0 +1,32 @@
+# Demo reproducible con datos públicos: Online Retail II (UCI, CC BY 4.0).
+# Tienda online del Reino Unido, 2009-2011. Los parámetros de dotación son
+# ilustrativos: en un comercio real se miden en la operación.
+nombre: Online Retail II (UCI)
+
+fuente:
+  adaptador: uci_online_retail
+  ruta: data/raw/online_retail_ii.zip
+
+calendario:
+  horario: auto
+  umbral_horario: 0.5
+  umbral_dia_abierto: 0.5
+  pais_feriados: GB
+
+demanda:
+  variable: tickets
+
+modelo:
+  semanas_prueba: 10
+  cuantiles: [0.5, 0.8]
+  semilla: 42
+
+dotacion:
+  metodo: capacidad
+  cuantil: 0.8
+  dotacion_minima: 1
+  # Supuesto ilustrativo: una persona prepara unos 6 pedidos por hora.
+  clientes_por_persona_hora: 6
+  minutos_atencion: 10
+  nivel_servicio: 0.8
+  espera_objetivo_min: 3

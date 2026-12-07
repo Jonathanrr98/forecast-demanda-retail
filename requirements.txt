@@ -1,0 +1,3 @@
+# Instala el paquete y las dependencias de desarrollo:
+#   pip install -r requirements.txt
+-e .[dev]
