@@ -26,6 +26,7 @@ FONDO_VACIO = "#f3f3f3"
 AZUL = "#257de0"
 AZUL_CLARO = "#b6d5f8"
 NARANJA = "#f47230"
+RAMPA_NARANJA = ["#fde4d6", "#fbc4a5", "#f89a6c", "#f47230", "#d45512", "#a43f0b"]
 RAMPA_AZUL = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
 
 NOMBRES_DIA = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
@@ -165,8 +166,8 @@ def real_vs_pronostico(semana: pd.DataFrame, titulo: str = "", ruta=None, nombre
         x = horas.index
         primero = i == 0
         ax.fill_between(x, horas["p50"], horas["p80"], color=AZUL_CLARO, linewidth=0,
-                        label="Margen hasta P80" if primero else None)
-        ax.plot(x, horas["p50"], color=AZUL, linewidth=2, label="Pronóstico (P50)" if primero else None)
+                        label="Rango con margen" if primero else None)
+        ax.plot(x, horas["p50"], color=AZUL, linewidth=2, label="Pronóstico más probable" if primero else None)
         ax.plot(x, horas["real"], color=TINTA, linewidth=1.6, marker="o", markersize=3.5,
                 label="Demanda real" if primero else None)
         if not primero:
@@ -186,7 +187,9 @@ def real_vs_pronostico(semana: pd.DataFrame, titulo: str = "", ruta=None, nombre
     return fig
 
 
-def dotacion_dia(dia: pd.DataFrame, titulo: str = "", ruta=None, nombre: str = "pedidos", cuantil: str = "P80"):
+def dotacion_dia(
+    dia: pd.DataFrame, titulo: str = "", ruta=None, nombre: str = "pedidos", cuantil: str = "el plan con margen"
+):
     """Pronóstico por hora y personas sugeridas para un día, en dos paneles.
 
     `dia` tiene las columnas hora, demanda_p50, demanda_p80 y personas_sugeridas.
@@ -197,11 +200,11 @@ def dotacion_dia(dia: pd.DataFrame, titulo: str = "", ruta=None, nombre: str = "
     )
     horas = dia["hora"].to_numpy()
     ancho = 0.38
-    arriba.bar(horas - ancho / 2 - 0.01, dia["demanda_p50"], width=ancho, color=AZUL, label="P50")
-    arriba.bar(horas + ancho / 2 + 0.01, dia["demanda_p80"], width=ancho, color=AZUL_CLARO, label="P80")
+    arriba.bar(horas - ancho / 2 - 0.01, dia["demanda_p50"], width=ancho, color=AZUL, label="Más probable")
+    arriba.bar(horas + ancho / 2 + 0.01, dia["demanda_p80"], width=ancho, color=AZUL_CLARO, label="Con margen")
     arriba.set_ylabel(f"{nombre.capitalize()} por hora")
     arriba.set_title(titulo or "De la demanda a las personas", pad=28)
-    _subtitulo(arriba, f"Arriba: {nombre} esperados. Abajo: personas sugeridas, calculadas con el {cuantil}")
+    _subtitulo(arriba, f"Arriba: {nombre} esperados. Abajo: personas sugeridas, según {cuantil}")
     arriba.legend(loc="upper right", ncol=2)
     arriba.grid(axis="x", visible=False)
     arriba.tick_params(axis="x", length=0)
@@ -215,5 +218,50 @@ def dotacion_dia(dia: pd.DataFrame, titulo: str = "", ruta=None, nombre: str = "
     abajo.set_xticks(horas, [f"{h}–{h + 1}" for h in horas])
     abajo.tick_params(axis="x", length=0, labelsize=9.5)
     abajo.set_xlabel("Franja horaria")
+    _guardar(fig, ruta)
+    return fig
+
+
+def mapa_personas(plan: pd.DataFrame, titulo: str = "", ruta=None):
+    """Grilla día × hora de la semana planificada con las personas sugeridas en cada celda.
+
+    `plan` tiene fecha, hora y personas_sugeridas (solo horas abiertas). Se lee
+    como una grilla de turnos: cuanto más oscura la celda, más personas.
+    """
+    aplicar_estilo()
+    plan = plan.assign(fecha=pd.to_datetime(plan["fecha"]))
+    inicio = plan["fecha"].min() - pd.Timedelta(days=plan["fecha"].min().day_of_week)
+    dias = pd.date_range(inicio, periods=7, freq="D")
+    horas = list(range(int(plan["hora"].min()), int(plan["hora"].max()) + 1))
+    tabla = plan.pivot_table(index="fecha", columns="hora", values="personas_sugeridas", aggfunc="max")
+    tabla = tabla.reindex(index=dias, columns=horas)
+    valores = tabla.to_numpy(dtype=float)
+
+    fig, ax = plt.subplots(figsize=(11, 4.6))
+    ax.grid(False)
+    for lado in ax.spines.values():
+        lado.set_visible(False)
+    maximo = max(np.nanmax(valores), 1)
+    mapa = LinearSegmentedColormap.from_list("naranjas", RAMPA_NARANJA)
+    mapa.set_bad(FONDO_VACIO)
+    ax.imshow(np.ma.masked_invalid(valores), cmap=mapa, aspect="auto", vmin=0, vmax=maximo)
+    for fila in range(valores.shape[0]):
+        for col in range(valores.shape[1]):
+            valor = valores[fila, col]
+            if np.isnan(valor):
+                continue
+            color = "white" if valor > 0.55 * maximo else TINTA
+            ax.text(col, fila, f"{valor:.0f}", ha="center", va="center", fontsize=11, color=color, weight="bold")
+    # Líneas blancas finas entre celdas, como una grilla de turnos.
+    ax.set_xticks(np.arange(-0.5, len(horas)), minor=True)
+    ax.set_yticks(np.arange(-0.5, 7), minor=True)
+    ax.grid(which="minor", color="white", linewidth=2)
+    ax.tick_params(which="minor", length=0)
+    ax.set_xticks(range(len(horas)), [f"{h}" for h in horas])
+    ax.set_yticks(range(7), [f"{NOMBRES_DIA[d.day_of_week]} {d:%d/%m}" for d in dias])
+    ax.tick_params(length=0)
+    ax.set_xlabel("Hora de inicio de la franja")
+    ax.set_title(titulo or "Personas sugeridas por hora", pad=28)
+    _subtitulo(ax, "Cada celda es una hora: cuanto más oscura, más personas · gris: cerrado")
     _guardar(fig, ruta)
     return fig

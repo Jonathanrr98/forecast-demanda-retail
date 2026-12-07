@@ -16,20 +16,31 @@ import tempfile
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap
 import numpy as np
 import pandas as pd
 import streamlit as st
 import yaml
 
-from forecast_demanda import datos, dotacion, evaluacion, graficos, pronostico, reportes
+from forecast_demanda import datos, dotacion, evaluacion, graficos, pronostico, reportes, resumen
 from forecast_demanda.adaptadores import csv_generico
 from forecast_demanda.config import config_desde_dict
 from forecast_demanda.esquema import validar_transacciones
 
 RAIZ = Path(__file__).resolve().parent
 DEMOS = {
-    "Demo: tienda online (Reino Unido)": "demo_uci",
-    "Demo: panadería (Edimburgo)": "panaderia_edimburgo",
+    "Ejemplo: panadería (Edimburgo)": "panaderia_edimburgo",
+    "Ejemplo: tienda online (Reino Unido)": "demo_uci",
+}
+DESCRIPCION_DEMO = {
+    "panaderia_edimburgo": "una panadería de Edimburgo, entre octubre de 2016 y abril de 2017",
+    "demo_uci": "una tienda online del Reino Unido, entre 2009 y 2011",
+}
+PLANES = {0.5: "Plan ajustado", 0.8: "Plan con margen"}
+NOMBRES_METODO = {
+    "naive_estacional": "Repetir la semana anterior",
+    "promedio_4sem": "Promedio de las últimas 4 semanas",
+    "gradient_boosting": "Modelo de aprendizaje automático",
 }
 OPCION_CSV = "Subir mis ventas (CSV o Excel)"
 POR_VENTA = "Una fila por venta o por ticket"
@@ -39,6 +50,23 @@ TTL = 3600  # segundos que se guardan en memoria los datos subidos
 NINGUNA = "(ninguna)"
 
 st.set_page_config(page_title="Pronóstico de demanda y dotación", page_icon="📊", layout="wide")
+# En el celular: título más chico y las tarjetas de a dos, en lugar de una debajo de otra.
+st.markdown(
+    """
+    <style>
+    @media (max-width: 640px) {
+        h1 { font-size: 1.9rem !important; }
+        .st-key-tarjetas [data-testid="stHorizontalBlock"] { flex-wrap: wrap !important; flex-direction: row !important; gap: 0.5rem 1rem !important; }
+        .st-key-tarjetas [data-testid="stColumn"] { flex: 1 1 calc(50% - 1rem) !important; min-width: calc(50% - 1rem) !important; width: calc(50% - 1rem) !important; }
+        .st-key-tarjetas [data-testid="stMetricValue"] { font-size: 1.7rem !important; }
+    }
+    .st-key-tarjetas [data-testid="stMetricLabel"] p { white-space: normal !important; overflow: visible !important; }
+    @media (max-width: 640px) {
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 # --- Carga de datos (con caché) ----------------------------------------------
@@ -133,6 +161,29 @@ def tabla_horario(horario: dict) -> pd.DataFrame:
     return pd.DataFrame(filas)
 
 
+def grilla_personas(plan: pd.DataFrame):
+    """Tabla día × hora con las personas sugeridas, coloreada como un mapa de calor.
+
+    Va como tabla y no como imagen para que se lea bien en el celular (se
+    desplaza de costado en lugar de achicarse).
+    """
+    plan = plan.assign(fecha=pd.to_datetime(plan["fecha"]))
+    lunes = plan["fecha"].min() - pd.Timedelta(days=plan["fecha"].min().day_of_week)
+    dias = pd.date_range(lunes, periods=7, freq="D")
+    horas = list(range(int(plan["hora"].min()), int(plan["hora"].max()) + 1))
+    grilla = plan.pivot_table(index="fecha", columns="hora", values="personas_sugeridas", aggfunc="max")
+    grilla = grilla.reindex(index=dias, columns=horas)
+    grilla.index = [f"{graficos.NOMBRES_DIA[d.day_of_week][:3]} {d:%d/%m}" for d in dias]
+    grilla.columns = [f"{h} h" for h in horas]
+    mapa = LinearSegmentedColormap.from_list("naranjas", graficos.RAMPA_NARANJA)
+    maximo = max(float(np.nanmax(grilla.to_numpy(dtype=float))), 1.0)
+    # Se muestran textos (vacío si está cerrado) y se colorea con los números.
+    textos = grilla.map(lambda v: "" if pd.isna(v) else f"{v:.0f}")
+    return textos.style.background_gradient(
+        cmap=mapa, gmap=grilla.fillna(0).to_numpy(), vmin=0, vmax=maximo, axis=None, text_color_threshold=0.45
+    ).map(lambda v: f"background-color: {graficos.FONDO_VACIO}" if v == "" else "")
+
+
 def excel_en_memoria(resultado: pd.DataFrame, titulo: str, cambios: list[int], cuantil: float) -> bytes:
     with tempfile.TemporaryDirectory() as carpeta:
         ruta = reportes.escribir_excel(
@@ -186,7 +237,11 @@ def configuracion_para_descargar(cambios: list[int]) -> str:
 # --- Barra lateral -------------------------------------------------------------
 
 st.sidebar.title("Configuración")
-fuente = st.sidebar.radio("Datos", list(DEMOS) + [OPCION_CSV])
+fuente = st.sidebar.radio(
+    "Datos", list(DEMOS) + [OPCION_CSV],
+    help="Los ejemplos usan datos públicos para que veas cómo funciona. Para tu propio plan, elige "
+    "Subir mis ventas.",
+)
 
 if fuente in DEMOS:
     nombre_demo = DEMOS[fuente]
@@ -277,34 +332,60 @@ else:
         clave_datos = f"archivo-{hash(contenido)}-{tipo}-{columnas}-{formato_fecha}"
 
     with st.sidebar.expander("Calendario", expanded=True):
-        config_base["calendario"]["pais_feriados"] = st.text_input("País para feriados (código ISO)", value="UY")
-        config_base["calendario"]["cierra_en_feriados"] = st.checkbox("El comercio cierra en feriados", value=True)
+        config_base["calendario"]["pais_feriados"] = st.text_input(
+            "País para feriados (código ISO)", value="UY",
+            help="Código de dos letras: UY Uruguay, AR Argentina, CL Chile, MX México, ES España.",
+        )
+        config_base["calendario"]["cierra_en_feriados"] = st.checkbox(
+            "El comercio cierra en feriados", value=True,
+            help="Márcalo si el local no abre en feriados. Si abre algunos, desmárcalo: los días sin ventas "
+            "se detectan como cerrados igual.",
+        )
 
-with st.sidebar.expander("Dotación", expanded=True):
+with st.sidebar.expander("Personal", expanded=True):
     actual = {**config_desde_dict({}, RAIZ)["dotacion"], **config_base.get("dotacion", {})}
     metodo = st.radio(
         "Método",
         ["capacidad", "erlang_c"],
         index=0 if actual["metodo"] == "capacidad" else 1,
-        format_func=lambda m: "Capacidad por persona" if m == "capacidad" else "Erlang C (con espera)",
-        help="Capacidad: personas = demanda / clientes por persona. "
-        "Erlang C: agrega margen para que los clientes no esperen de más.",
+        format_func=lambda m: "Clientes por persona" if m == "capacidad" else "Con tiempo de espera",
+        help="Clientes por persona: si una persona atiende 6 por hora y llegan 14, hacen falta 3. "
+        "Con tiempo de espera: calcula cuántas personas hacen falta para que casi nadie espere más de "
+        "unos minutos (método Erlang C, el de los centros de atención).",
     )
-    cuantil = st.radio("Planificar con", [0.5, 0.8], index=1, horizontal=True,
-                       format_func=lambda q: f"P{round(q * 100)}",
-                       help="P50: demanda más probable. P80: demanda con margen (alcanza 8 de cada 10 horas).")
-    minimo = st.number_input("Dotación mínima por franja", 0, 20, int(actual["dotacion_minima"]))
+    cuantil = st.radio(
+        "Tipo de plan", [0.5, 0.8], index=1, horizontal=True, format_func=lambda q: PLANES[q],
+        help="Ajustado: planifica para la cantidad de clientes más probable; usa menos horas, pero queda "
+        "corto más seguido. Con margen: planifica para un día algo más cargado de lo normal; alcanza en "
+        "unas 8 de cada 10 horas.",
+    )
+    minimo = st.number_input(
+        "Mínimo de personas por hora", 0, 20, int(actual["dotacion_minima"]),
+        help="Aunque no llegue nadie, el local necesita al menos esta cantidad. Por ejemplo, 1 para abrir y cerrar caja.",
+    )
     if metodo == "capacidad":
-        capacidad = st.number_input("Clientes que atiende una persona por hora", 1, 200, int(actual["clientes_por_persona_hora"]))
+        capacidad = st.number_input(
+            "Clientes que atiende una persona por hora", 1, 200, int(actual["clientes_por_persona_hora"]),
+            help="Por ejemplo, si cada venta lleva unos 10 minutos, una persona atiende unos 6 por hora.",
+        )
         minutos, nivel, espera = actual["minutos_atencion"], actual["nivel_servicio"], actual["espera_objetivo_min"]
     else:
         capacidad = actual["clientes_por_persona_hora"]
-        minutos = st.number_input("Minutos de atención por cliente", 0.5, 60.0, float(actual["minutos_atencion"]), step=0.5)
-        nivel = st.slider("Clientes que esperan menos que el objetivo", 0.5, 0.99, float(actual["nivel_servicio"]), 0.01, format="%.2f")
-        espera = st.number_input("Espera objetivo (minutos)", 0.5, 30.0, float(actual["espera_objetivo_min"]), step=0.5)
+        minutos = st.number_input(
+            "Minutos de atención por cliente", 0.5, 60.0, float(actual["minutos_atencion"]), step=0.5,
+            help="Cuánto dura en promedio atender a un cliente. Por ejemplo, 3 minutos en un mostrador.",
+        )
+        nivel = st.slider(
+            "Clientes que esperan menos que el objetivo", 0.5, 0.99, float(actual["nivel_servicio"]), 0.01,
+            format="%.2f", help="0,80 quiere decir que 8 de cada 10 clientes esperan menos que el tiempo de abajo.",
+        )
+        espera = st.number_input(
+            "Espera máxima deseada (minutos)", 0.5, 30.0, float(actual["espera_objetivo_min"]), step=0.5,
+            help="Por ejemplo, 3 minutos.",
+        )
     costo_hora = st.number_input(
         "Costo de una hora de trabajo (opcional)", 0.0, 1_000_000.0, 0.0, step=10.0,
-        help="En tu moneda. Si lo indicas, se estima cuánto cuesta cada plan de dotación.",
+        help="En tu moneda, con cargas sociales. Por ejemplo 250. Si lo indicas, se estima cuánto ahorra el plan.",
     )
 
 config_dotacion = {
@@ -317,24 +398,32 @@ config_dotacion = {
     "espera_objetivo_min": espera,
 }
 
-with st.sidebar.expander("Evaluación del modelo"):
+with st.sidebar.expander("Prueba con semanas pasadas"):
     semanas_prueba = st.slider(
-        "Semanas de prueba (backtesting)", 4, 12, int(config_base.get("modelo", {}).get("semanas_prueba", 10))
+        "Cantidad de semanas", 4, 12, int(config_base.get("modelo", {}).get("semanas_prueba", 10)),
+        help="Para medir qué tan bien pronostica, se esconden las últimas semanas, se pronostican como si "
+        "fueran futuras y se comparan con lo que pasó. Más semanas: una medición más confiable, pero más lenta.",
     )
 
 # --- Contenido principal -------------------------------------------------------
 
 st.title("¿Cuántas personas necesitas en cada hora?")
 st.markdown(
-    "Sube las ventas de tu comercio y obtén el **pronóstico de clientes de la semana siguiente**, hora por "
-    "hora, y **cuántas personas poner en cada franja**. Sin instalar nada. "
-    "[Código y metodología en GitHub](https://github.com/Jonathanrr98/forecast-demanda-retail)."
+    "Sube las ventas de tu comercio y obtén **cuántos clientes van a llegar** la semana que viene, hora "
+    "por hora, y **cuántas personas poner en cada turno**. Sin instalar nada."
 )
-if agregado is None or fuente in DEMOS:
+if fuente in DEMOS:
+    st.warning(
+        f"**Estás viendo datos de ejemplo** de {DESCRIPCION_DEMO[DEMOS[fuente]]}. "
+        "Sube tus ventas en **Subir mis ventas**, en la barra lateral (en el celular, el botón **»** arriba a la "
+        "izquierda), para ver tu propio plan.",
+        icon="👀",
+    )
+if agregado is None:
     paso1, paso2, paso3 = st.columns(3)
-    paso1.markdown("**1 · Sube tus ventas**  \nCSV o Excel exportado de la caja: una fila por venta o totales por hora.")
-    paso2.markdown("**2 · Revisa y ajusta**  \nCuántos clientes atiende una persona y con cuánto margen planificar.")
-    paso3.markdown("**3 · Descarga el plan**  \nExcel con el detalle por día y CSV para tu planificador de turnos.")
+    paso1.markdown("**1 · Sube tus ventas**  \nCSV o Excel, tal como sale de la caja.")
+    paso2.markdown("**2 · Ajusta**  \nCuántos clientes atiende una persona y cuánto margen quieres.")
+    paso3.markdown("**3 · Descarga el plan**  \nExcel por día, listo para armar los turnos.")
 st.divider()
 
 if agregado is None:
@@ -434,7 +523,7 @@ if semanas_totales < 6:
     st.stop()
 
 config_modelo = {k: config[k] for k in ("calendario", "demanda", "modelo")}
-with st.spinner("Evaluando modelos con backtesting y entrenando (puede tardar unos segundos)..."):
+with st.spinner("Probando el pronóstico con semanas pasadas (puede tardar unos segundos)..."):
     try:
         artefacto = entrenar(serie, horarios, clave_datos, yaml.safe_dump(config_modelo, allow_unicode=True))
     except ValueError as error:
@@ -449,14 +538,14 @@ semana_elegida = st.selectbox(
     format_func=lambda s: f"Semana del {s:%d/%m/%Y}"
     + (" · la siguiente a tus datos" if s == primera_semana else
        f" · {(s - primera_semana).days // 7 + 1} semanas adelante (menos precisa)"),
-    help="El modelo se evaluó pronosticando la semana siguiente. Para semanas más adelante, las semanas "
-    "intermedias se completan con su propio pronóstico, y el error crece.",
+    help="El pronóstico se probó para la semana siguiente a los datos. Para semanas más adelante, "
+    "las semanas del medio se completan con su propio pronóstico, y el error crece.",
 )
 fin_datos = serie["fecha_hora"].max()
 if fin_datos >= semana_elegida and fuente not in DEMOS:
     st.caption(
-        f"Tus datos llegan hasta el {fin_datos:%d/%m/%Y}, dentro de esta semana. Como en la evaluación, el "
-        "pronóstico usa solo lo registrado hasta el domingo anterior."
+        f"Tus datos llegan hasta el {fin_datos:%d/%m/%Y}, dentro de esta semana. Como en la prueba con "
+        "semanas pasadas, el pronóstico usa solo lo registrado hasta el domingo anterior."
     )
 with st.spinner("Pronosticando la semana..."):
     resultado = pronostico.pronosticar_serie(artefacto, serie, config, semana_elegida)
@@ -470,6 +559,9 @@ sucursales = sorted(serie["sucursal"].unique())
 sucursal = st.selectbox("Sucursal", sucursales) if len(sucursales) > 1 else sucursales[0]
 serie_local = serie[serie["sucursal"] == sucursal]
 semana = pd.Timestamp(tabla["fecha"].min())
+Nombre = nombre_demanda.capitalize()
+nombre_plan = PLANES[cuantil].lower()
+
 
 def miles(valor: float) -> str:
     return f"{valor:,.0f}".replace(",", ".")
@@ -479,22 +571,27 @@ def porcentaje(valor: float) -> str:
     return f"{valor:.0%}".replace("%", " %")
 
 
+def como_leo(texto: str) -> None:
+    with st.expander("¿Cómo leo esto?"):
+        st.markdown(texto)
+
+
 del_local = tabla[tabla["sucursal"] == sucursal]
 horas_semana = int(del_local["personas_sugeridas"].sum())
-etiqueta_plan = f"P{round(cuantil * 100)}"
-st.subheader(f"Plan para la semana del {semana:%d/%m/%Y}")
-if fuente in DEMOS:
-    st.caption(
-        f"Ejemplo con datos públicos e históricos: la \"semana siguiente\" es la del {semana:%d/%m/%Y}. "
-        "Para usar tus datos, elige **Subir mis ventas** en la barra lateral."
-    )
 
-c1, c2, c3, c4 = st.columns(4)
+# --- Resumen y tarjetas ----------------------------------------------------------
+st.subheader(f"Tu plan para la semana del {semana:%d/%m/%Y}")
+with st.container(border=True):
+    st.markdown(" ".join(resumen.resumen_de_la_semana(del_local, nombre_demanda)))
+
+c1, c2, c3, c4 = st.container(key="tarjetas").columns(4)
 c1.metric(
-    "Horas-persona", miles(horas_semana),
-    help=f"Horas-persona sugeridas para la semana: suma de las personas sugeridas en cada hora abierta de la semana, planificando con el {etiqueta_plan}.",
+    "Horas de trabajo", miles(horas_semana),
+    help=f"Suma de las personas sugeridas en cada hora de la semana, con el {nombre_plan}. "
+    "Por ejemplo, 2 personas durante 3 horas son 6 horas de trabajo.",
 )
-backtest_local = None if artefacto["backtest"] is None else artefacto["backtest"].query("sucursal == @sucursal")
+backtest_local = None if backtest is None else backtest.query("sucursal == @sucursal")
+frase_intercambio = None
 if backtest_local is not None and not backtest_local.empty:
     elegido = getattr(artefacto["metodos"][sucursal], "nombre", "gradient_boosting")
     sugeridas_prueba = dotacion.calcular_personas(backtest_local[f"{elegido}_p{round(cuantil * 100)}"], config_dotacion)
@@ -503,47 +600,59 @@ if backtest_local is not None and not backtest_local.empty:
     plan_h = comparacion["plan"]["horas_persona_sugeridas"] / semanas_eval
     fija_h = comparacion["fija"]["horas_persona_sugeridas"] / semanas_eval
     fijas = comparacion["personas_fijas"]
+    corto_plan = comparacion["plan"]["porcentaje_horas_con_faltante"]
+    corto_fija = comparacion["fija"]["porcentaje_horas_con_faltante"]
     c2.metric(
         f"Vs. {fijas} fijas", f"{(plan_h - fija_h) / fija_h:+.0%}".replace("%", " %").replace("-", "−"),
-        help=(
-            "Diferencia de horas-persona frente a una dotación fija. "
-            f"En las {semanas_eval} semanas de prueba, la dotación fija más chica que quedó corta en igual o "
-            f"menos horas que el plan fue poner {fijas} personas siempre: {miles(fija_h)} horas-persona por "
-            f"semana. El plan sugerido usó {miles(plan_h)}."
-        ),
+        help=f"Horas de trabajo del plan frente a poner {fijas} personas todo el día, medido en las "
+        f"{semanas_eval} semanas pasadas de prueba: {miles(plan_h)} contra {miles(fija_h)} por semana. "
+        f"{fijas} es la menor cantidad fija que queda corta en igual o menos horas que el plan.",
     )
     c3.metric(
-        "Horas cortas", porcentaje(comparacion["plan"]["porcentaje_horas_con_faltante"]),
-        delta=f"{fijas} fijas: {porcentaje(comparacion['fija']['porcentaje_horas_con_faltante'])}",
-        delta_color="off",
-        delta_arrow="off",
-        help="Horas con personal insuficiente: proporción de horas de las semanas de prueba en que el plan dejó menos personas de las que hacían falta según la demanda real.",
+        "Horas cortas de personal", porcentaje(corto_plan),
+        delta=f"{fijas} fijas: {porcentaje(corto_fija)}", delta_color="off", delta_arrow="off",
+        help="En las semanas pasadas de prueba, proporción de horas en que el plan dejó menos personas de "
+        "las que hacían falta según los clientes que llegaron de verdad.",
     )
     if costo_hora > 0:
         diferencia = (fija_h - plan_h) * costo_hora
         c4.metric(
             "Ahorro semanal" if diferencia >= 0 else "Costo extra semanal", f"$ {miles(abs(diferencia))}",
-            help=f"Diferencia de horas-persona por semana frente a {fijas} personas fijas, por el costo de una hora.",
+            help=f"Diferencia de horas de trabajo por semana frente a {fijas} personas fijas, por el costo de una hora.",
         )
     else:
         c4.metric("Pico de personas", int(del_local["personas_sugeridas"].max()),
-                  help="Máximo de personas a la vez en la semana. Indica el costo de una hora de trabajo en la barra lateral para ver el ahorro en dinero.")
+                  help="Lo máximo que hace falta a la vez en la semana. Indica el costo de una hora de trabajo "
+                  "en la barra lateral para ver el ahorro en dinero.")
+    frase_intercambio = resumen.frase_intercambio(plan_h, fija_h, corto_plan, corto_fija, fijas)
+    st.markdown(f"⚖️ {frase_intercambio}")
 else:
-    c2.metric("Vs. dotación fija", "—", help="Hace falta más historia para evaluar el plan con semanas de prueba.")
-    c3.metric("Horas cortas", "—", help="Hace falta más historia para evaluar el plan con semanas de prueba.")
+    c2.metric("Vs. personal fijo", "—", help="Hace falta más historia para probar el plan con semanas pasadas.")
+    c3.metric("Horas cortas de personal", "—", help="Hace falta más historia para probar el plan con semanas pasadas.")
     c4.metric("Pico de personas", int(del_local["personas_sugeridas"].max()))
 
-pestana_dotacion, pestana_demanda, pestana_modelo, pestana_descargas = st.tabs(
-    ["👥 Dotación sugerida", "📅 Patrón de demanda", "🎯 Precisión del modelo", "⬇️ Descargas"]
+pestana_plan, pestana_demanda, pestana_modelo, pestana_descargas = st.tabs(
+    ["👥 Plan de personal", "📅 Cuándo llegan", "🎯 ¿Qué tan bien pronostica?", "⬇️ Descargas"]
 )
 
-# Dotación -----------------------------------------------------------------------
-with pestana_dotacion:
+# Plan de personal -------------------------------------------------------------
+with pestana_plan:
+    como_leo(
+        "- **La grilla** muestra cuántas personas conviene tener en cada hora de la semana. "
+        "Cuanto más oscura la celda, más personas. Las celdas grises son horas en que el local está cerrado.\n"
+        "- **Los turnos** agrupan esas horas: cada turno lleva las personas de su hora más cargada, así ninguna "
+        "hora queda corta.\n"
+        f"- Las personas se calculan con el **{nombre_plan}**. Puedes cambiarlo en la barra lateral."
+    )
+    st.markdown(f"**Personas sugeridas por hora · semana del {semana:%d/%m/%Y}**")
+    st.dataframe(grilla_personas(del_local), width="stretch", height=7 * 35 + 38)
+    st.caption("Cada celda es una hora: cuanto más oscura, más personas. Vacía: el local está cerrado.")
+
     st.markdown("**Turnos sugeridos**")
     texto_cambios = st.text_input(
         "Hora en que empieza cada turno nuevo",
         value=", ".join(str(h) for h in reportes.cambios_de_turno_por_defecto(del_local)),
-        help="Por ejemplo 13 para un turno de mañana y otro de tarde, o 12, 16 para tres turnos.",
+        help="Por ejemplo, 13 arma un turno de mañana y otro de tarde. 12, 16 arma tres turnos.",
     )
     cambios = leer_cambios_de_turno(texto_cambios)
     turnos = reportes.dotacion_por_turno(del_local, cambios)
@@ -555,168 +664,213 @@ with pestana_dotacion:
     con_turnos = int(turnos["horas_persona_turno"].sum())
     por_hora = int(turnos["horas_persona_por_hora"].sum())
     st.caption(
-        f"Cada turno lleva las personas de su hora más exigente, así ninguna hora queda corta: "
-        f"{miles(con_turnos)} horas-persona en la semana, "
+        f"Con turnos, la semana lleva {miles(con_turnos)} horas de trabajo: "
         f"{porcentaje((con_turnos - por_hora) / por_hora) if por_hora else '0 %'} más que ajustar hora a hora "
-        f"({miles(por_hora)}). Sumar refuerzos solo en las horas pico acerca el costo al plan por hora."
+        f"({miles(por_hora)}). Sumar refuerzos solo en las horas más cargadas acerca el costo al plan por hora."
     )
 
     st.markdown("**Resumen por día**")
-    resumen = reportes.resumen_por_dia(del_local)
+    resumen_dia = reportes.resumen_por_dia(del_local)
+    resumen_dia["fecha"] = pd.to_datetime(resumen_dia["fecha"]).dt.strftime("%d/%m")
     st.dataframe(
-        resumen.drop(columns=["sucursal"]).rename(
-            columns={
-                "fecha": "Fecha", "dia": "Día", "horas_abiertas": "Horas abiertas", "abre": "Abre",
-                "cierra": "Cierra", "demanda_total_p50": f"{nombre_demanda.capitalize()} (P50)",
-                "demanda_total_p80": f"{nombre_demanda.capitalize()} (P80)",
-                "horas_persona": "Horas-persona", "maximo_personas": "Máximo de personas",
-            }
-        ),
+        resumen_dia[["dia", "fecha", "abre", "cierra", "demanda_total_p50", "demanda_total_p80", "horas_persona", "maximo_personas"]]
+        .rename(columns={
+            "dia": "Día", "fecha": "Fecha", "abre": "Abre", "cierra": "Cierra",
+            "demanda_total_p50": f"{Nombre} esperados", "demanda_total_p80": f"{Nombre} con margen",
+            "horas_persona": "Horas de trabajo", "maximo_personas": "Máximo de personas",
+        })
+        .style.format({f"{Nombre} esperados": "{:.0f}", f"{Nombre} con margen": "{:.0f}"}),
         hide_index=True,
         width="stretch",
     )
 
     fechas = list(del_local["fecha"].unique())
     dia = st.selectbox(
-        "Detalle por hora",
+        "Ver un día hora por hora",
         fechas,
         format_func=lambda f: f"{graficos.NOMBRES_DIA[pd.Timestamp(f).day_of_week]} {pd.Timestamp(f):%d/%m}",
     )
-    fig = graficos.dotacion_dia(
-        del_local[del_local["fecha"] == dia],
-        titulo=f"De la demanda a las personas · {graficos.NOMBRES_DIA[pd.Timestamp(dia).day_of_week]} {pd.Timestamp(dia):%d/%m/%Y}",
-        nombre=nombre_demanda,
-        cuantil=f"P{round(cuantil * 100)}",
+    st.pyplot(
+        graficos.dotacion_dia(
+            del_local[del_local["fecha"] == dia],
+            titulo=f"De los {nombre_demanda} a las personas · {graficos.NOMBRES_DIA[pd.Timestamp(dia).day_of_week]} {pd.Timestamp(dia):%d/%m/%Y}",
+            nombre=nombre_demanda,
+            cuantil=f"el {nombre_plan}",
+        ),
+        width="stretch",
     )
-    st.pyplot(fig, width="stretch")
 
-    if backtest is not None:
-        st.subheader("¿Cuánto cuesta equivocarse?")
+    if backtest_local is not None and not backtest_local.empty:
+        st.markdown("**¿Cuánto cuesta equivocarse?**")
         st.caption(
-            "Sobre las semanas de prueba: la dotación de cada plan frente a la que realmente hacía falta "
-            "(la misma regla aplicada a la demanda real)."
+            f"En las semanas pasadas de prueba: cada plan frente a las personas que hacían falta según los "
+            f"{nombre_demanda} que llegaron de verdad."
         )
-        prueba = backtest[backtest["sucursal"] == sucursal]
-        elegido = getattr(artefacto["metodos"][sucursal], "nombre", "gradient_boosting")
-        n = len(prueba)
-        tipica = int(np.median(dotacion.calcular_personas(prueba[f"{elegido}_p80"], config_dotacion)))
+        n = len(backtest_local)
+        tipica = int(np.median(dotacion.calcular_personas(backtest_local[f"{elegido}_p80"], config_dotacion)))
         planes = {
-            f"Fijo: {max(tipica - 1, 1)} personas siempre": np.full(n, max(tipica - 1, 1)),
-            f"Fijo: {tipica} personas siempre": np.full(n, tipica),
-            "Pronóstico P50": dotacion.calcular_personas(prueba[f"{elegido}_p50"], config_dotacion),
-            "Pronóstico P80": dotacion.calcular_personas(prueba[f"{elegido}_p80"], config_dotacion),
+            f"{max(tipica - 1, 1)} personas fijas": np.full(n, max(tipica - 1, 1)),
+            f"{tipica} personas fijas": np.full(n, tipica),
+            "Plan ajustado": dotacion.calcular_personas(backtest_local[f"{elegido}_p50"], config_dotacion),
+            "Plan con margen": dotacion.calcular_personas(backtest_local[f"{elegido}_p80"], config_dotacion),
         }
         costos = pd.DataFrame(
-            {nombre: dotacion.costo_de_equivocarse(prueba["real"], s, config_dotacion) for nombre, s in planes.items()}
+            {nombre: dotacion.costo_de_equivocarse(backtest_local["real"], s, config_dotacion) for nombre, s in planes.items()}
         ).T
+        costos.index.name = "Plan"
         st.dataframe(
             costos[["horas_persona_sugeridas", "horas_persona_de_mas", "horas_con_faltante", "porcentaje_horas_con_faltante"]]
             .rename(columns={
-                "horas_persona_sugeridas": "Horas-persona", "horas_persona_de_mas": "Horas-persona de más",
-                "horas_con_faltante": "Horas con faltante", "porcentaje_horas_con_faltante": "% de horas con faltante",
+                "horas_persona_sugeridas": "Horas de trabajo", "horas_persona_de_mas": "Horas de más",
+                "horas_con_faltante": "Horas cortas", "porcentaje_horas_con_faltante": "% de horas cortas",
             })
             .style.format({
-                "Horas-persona": "{:,.0f}", "Horas-persona de más": "{:,.0f}",
-                "Horas con faltante": "{:,.0f}", "% de horas con faltante": "{:.1%}",
+                "Horas de trabajo": "{:,.0f}", "Horas de más": "{:,.0f}",
+                "Horas cortas": "{:,.0f}", "% de horas cortas": "{:.1%}",
             }),
             width="stretch",
         )
 
-# Demanda ------------------------------------------------------------------------
+# Cuándo llegan ------------------------------------------------------------------
 with pestana_demanda:
+    como_leo(
+        f"- **El mapa de calor** muestra cuántos {nombre_demanda} llegan en promedio en cada hora de cada día. "
+        "Las celdas más oscuras son las horas más cargadas.\n"
+        "- **El horario** se detectó solo, con las horas en que hubo ventas en al menos la mitad de las semanas.\n"
+        f"- **El gráfico de abajo** muestra el total de {nombre_demanda} por semana, para ver temporadas."
+    )
     abiertas = serie_local[serie_local["abierto"]]
     d1, d2, d3 = st.columns(3)
     d1.metric("Semanas de historia", (serie_local["fecha_hora"].max() - serie_local["fecha_hora"].min()).days // 7,
               help=f"Del {serie_local['fecha_hora'].min():%d/%m/%Y} al {serie_local['fecha_hora'].max():%d/%m/%Y}")
-    d2.metric(f"{nombre_demanda.capitalize()} en total", miles(serie_local["tickets"].sum()))
-    d3.metric(f"{nombre_demanda.capitalize()} por hora abierta", f"{abiertas['tickets'].mean():.1f}".replace(".", ","))
+    d2.metric(f"{Nombre} en total", miles(serie_local["tickets"].sum()))
+    d3.metric(f"{Nombre} por hora abierta", f"{abiertas['tickets'].mean():.1f}".replace(".", ","))
     st.pyplot(graficos.mapa_calor(serie_local, nombre=nombre_demanda), width="stretch")
     izquierda, derecha = st.columns([1, 2])
     with izquierda:
-        st.markdown("**Horario detectado en los datos**")
+        st.markdown("**Horario detectado**")
         st.dataframe(tabla_horario(horarios[sucursal]), hide_index=True, width="stretch")
     with derecha:
         cerrados = sorted(serie_local.loc[serie_local["en_horario"] & serie_local["cerrado"], "fecha"].dt.date.unique())
-        st.markdown("**Días de apertura habitual sin ventas (se tratan como cerrados)**")
+        st.markdown("**Días que normalmente abre, pero sin ventas** (se tratan como cerrados)")
         st.write(", ".join(f"{d:%d/%m/%Y}" for d in cerrados) or "Ninguno.")
     st.pyplot(graficos.demanda_semanal(serie_local, nombre=nombre_demanda), width="stretch")
 
-# Modelo -------------------------------------------------------------------------
+# ¿Qué tan bien pronostica? -----------------------------------------------------
 with pestana_modelo:
     metodo_elegido = getattr(artefacto["metodos"][sucursal], "nombre", "")
-    if backtest is None:
+    if backtest_local is None or backtest_local.empty:
         st.warning(
-            "No hay historia suficiente para evaluar los modelos con backtesting: se usa el promedio "
-            "de las últimas 4 semanas, que es el método más robusto con pocos datos."
+            "Todavía no hay historia suficiente para probar el pronóstico con semanas pasadas. Mientras tanto "
+            "se usa el promedio de las últimas 4 semanas, que es lo más seguro con pocos datos."
         )
     else:
         metricas = artefacto["metricas"][sucursal]
-        nombres = {
-            "naive_estacional": "Misma hora, semana anterior",
-            "promedio_4sem": "Promedio de 4 semanas",
-            "gradient_boosting": "Gradient boosting (modelo)",
-        }
-        st.markdown(
-            f"Backtesting con origen móvil sobre las últimas **{semanas_prueba} semanas**: cada semana se "
-            "pronosticó entera con lo que se sabía el domingo anterior. "
-            f"Método elegido automáticamente: **{nombres.get(metodo_elegido, metodo_elegido)}** (menor WAPE)."
+        error = metricas.loc[metodo_elegido, "WAPE"]
+        error_simple = metricas.loc["naive_estacional", "WAPE"]
+        cobertura = metricas.loc[metodo_elegido, "cobertura_P80"]
+        como_leo(
+            f"- Se escondieron las últimas **{semanas_prueba} semanas**, se pronosticaron como si fueran futuras "
+            "y se compararon con lo que pasó.\n"
+            f"- **Cuánto se equivoca (en %)**: de cada 100 {nombre_demanda}, en cuántos se erró, sumando los de más "
+            "y los de menos. Cuanto más bajo, mejor.\n"
+            "- **Cobertura del plan con margen**: en qué parte de las horas alcanzó el plan con margen. "
+            "Lo esperado es cerca del 80 %.\n"
+            "- Se usa automáticamente el método que menos se equivocó."
         )
+        st.markdown(
+            f"En las últimas {semanas_prueba} semanas, el pronóstico se equivocó en un **{porcentaje(error)}** "
+            f"de los {nombre_demanda}. Repetir la semana anterior se equivocaba en un {porcentaje(error_simple)}. "
+            f"El plan con margen alcanzó en el **{porcentaje(cobertura)}** de las horas (lo esperado: cerca del 80 %)."
+        )
+        tabla_metricas = metricas.rename(index=NOMBRES_METODO, columns={
+            "MAE": f"Error promedio ({nombre_demanda} por hora)",
+            "WAPE": "Cuánto se equivoca (en %)",
+            "cobertura_P80": "Cobertura del plan con margen",
+        })
+        tabla_metricas.index.name = "Método"
+        tabla_metricas.insert(0, "Elegido", ["✓" if m == metodo_elegido else "" for m in metricas.index])
         st.dataframe(
-            metricas.rename(index=nombres).style.format({"MAE": "{:.2f}", "WAPE": "{:.1%}", "cobertura_P80": "{:.1%}"}),
+            tabla_metricas.style.format({
+                f"Error promedio ({nombre_demanda} por hora)": "{:.1f}",
+                "Cuánto se equivoca (en %)": "{:.0%}",
+                "Cobertura del plan con margen": "{:.0%}",
+            }),
             width="stretch",
         )
-        st.caption(
-            "MAE: error promedio por hora. WAPE: error total sobre demanda total. "
-            "Cobertura P80: proporción de horas en que la demanda real no superó el P80 (lo ideal, cerca de 80 %)."
-        )
-        prueba = backtest[backtest["sucursal"] == sucursal]
-        semanas = sorted(prueba["semana"].unique())
-        mediana = evaluacion.semana_mediana(prueba, metodo_elegido)
+        semanas = sorted(backtest_local["semana"].unique())
+        mediana = evaluacion.semana_mediana(backtest_local, metodo_elegido)
         semana_grafico = st.select_slider(
-            "Semana de prueba", options=semanas, value=mediana, format_func=lambda s: f"{pd.Timestamp(s):%d/%m/%Y}"
+            "Semana pasada para comparar", options=semanas, value=mediana,
+            format_func=lambda s: f"{pd.Timestamp(s):%d/%m/%Y}",
+            help="Empieza en una semana con un error típico, ni la mejor ni la peor.",
         )
-        grafico = prueba[prueba["semana"] == semana_grafico].rename(
+        grafico = backtest_local[backtest_local["semana"] == semana_grafico].rename(
             columns={f"{metodo_elegido}_p50": "p50", f"{metodo_elegido}_p80": "p80"}
         )
         fin = pd.Timestamp(semana_grafico) + pd.Timedelta(days=6)
         st.pyplot(
             graficos.real_vs_pronostico(
                 grafico, nombre=nombre_demanda,
-                titulo=f"Real frente al pronóstico · semana del {pd.Timestamp(semana_grafico):%d/%m} al {fin:%d/%m/%Y}",
+                titulo=f"Lo que pasó frente al pronóstico · semana del {pd.Timestamp(semana_grafico):%d/%m} al {fin:%d/%m/%Y}",
             ),
             width="stretch",
         )
+        with st.expander("Detalles técnicos"):
+            st.markdown(
+                "- **Prueba con semanas pasadas** (*backtesting* con origen móvil): cada semana de prueba se "
+                "pronosticó entera con los datos hasta el domingo anterior, sin mirar el futuro.\n"
+                "- **Cuánto se equivoca (en %)** es el WAPE: la suma de los errores absolutos dividida por la "
+                "demanda total. El error promedio por hora es el MAE.\n"
+                "- **Plan ajustado y plan con margen** son los cuantiles P50 y P80 del pronóstico: el P80 es "
+                "una cantidad que, en teoría, no se supera en 8 de cada 10 horas. La cobertura mide cuántas veces "
+                "se cumplió.\n"
+                "- **Métodos comparados**: repetir la misma hora de la semana anterior, el promedio de las "
+                "últimas 4 semanas, y un modelo de *gradient boosting* con pérdida por cuantiles "
+                "(`HistGradientBoostingRegressor` de scikit-learn) con variables de calendario y de semanas "
+                "anteriores. Se elige el de menor WAPE."
+            )
 
 # Descargas ----------------------------------------------------------------------
 with pestana_descargas:
+    st.markdown("**Para armar los turnos:** el Excel trae un resumen por día, los turnos y una hoja por día con cada hora.")
+    st.download_button(
+        "Descargar Excel del plan",
+        excel_en_memoria(resultado, f"Dotación sugerida · semana del {semana:%d/%m/%Y}", cambios, cuantil),
+        "dotacion_semanal.xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        type="primary",
+    )
     st.markdown(
-        "**`dotacion_semanal.xlsx`**: resumen por día, turnos y una hoja por día con el detalle por hora.\n\n"
-        "**`dotacion_sugerida.csv`**: una fila por franja horaria abierta, con las columnas "
-        "`sucursal, fecha, hora, demanda_p50, demanda_p80, personas_sugeridas, metodo`. "
-        "Pensado para cargarlo en un planificador de turnos."
+        "**Para otro sistema:** el CSV tiene una fila por hora abierta, con columnas fijas "
+        "(`sucursal, fecha, hora, demanda_p50, demanda_p80, personas_sugeridas, metodo`), "
+        "pensado para cargarlo en un planificador de turnos."
     )
     st.download_button(
         "Descargar CSV", tabla.to_csv(index=False).encode("utf-8"), "dotacion_sugerida.csv", "text/csv"
     )
-    st.download_button(
-        "Descargar Excel semanal",
-        excel_en_memoria(resultado, f"Dotación sugerida · semana del {semana:%d/%m/%Y}", cambios, cuantil),
-        "dotacion_semanal.xlsx",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
     st.markdown(
-        "**`mi_comercio.yaml`**: la configuración que usaste aquí (columnas, calendario, dotación y turnos). "
-        "Sirve para correr lo mismo con la línea de comandos, por ejemplo una vez por semana, "
-        "sin volver a elegir nada."
+        "**Para repetirlo cada semana:** la configuración guarda lo que elegiste aquí (columnas, calendario, "
+        "personal y turnos) para correrlo con la línea de comandos sin volver a elegir nada."
     )
     st.download_button(
         "Descargar configuración", configuracion_para_descargar(cambios).encode("utf-8"),
         "mi_comercio.yaml", "text/yaml",
     )
-    st.dataframe(tabla, hide_index=True, width="stretch")
+    vista_tabla = tabla.assign(metodo=tabla["metodo"].map(NOMBRES_METODO).fillna(tabla["metodo"]))
+    st.dataframe(
+        vista_tabla.rename(columns={
+            "sucursal": "Sucursal", "fecha": "Fecha", "hora": "Hora",
+            "demanda_p50": f"{Nombre} esperados", "demanda_p80": f"{Nombre} con margen",
+            "personas_sugeridas": "Personas", "metodo": "Método",
+        }),
+        hide_index=True,
+        width="stretch",
+    )
 
 plt.close("all")
 st.caption(
-    "Los parámetros de capacidad son supuestos: en un comercio real conviene medirlos en la operación. "
-    "Datos de las demos: Online Retail II (UCI, CC BY 4.0) y The Bread Basket (OpenML, CC0)."
+    "Los clientes que atiende una persona son un supuesto: en un comercio real conviene medirlo. "
+    "Datos de los ejemplos: Online Retail II (UCI, CC BY 4.0) y The Bread Basket (OpenML, CC0). "
+    "[Código y metodología en GitHub](https://github.com/Jonathanrr98/forecast-demanda-retail)."
 )
