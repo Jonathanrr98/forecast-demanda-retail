@@ -150,23 +150,33 @@ def demanda_semanal(serie: pd.DataFrame, variable: str = "tickets", ruta=None):
 def real_vs_pronostico(semana: pd.DataFrame, titulo: str = "", ruta=None):
     """Demanda real y pronóstico de una semana, con la banda P50–P80.
 
-    `semana` tiene una fila por hora (incluidas las cerradas, con NaN) y las
-    columnas fecha_hora, real, p50 y p80.
+    `semana` tiene una fila por hora abierta, con las columnas fecha_hora,
+    real, p50 y p80. Las horas cerradas no se dibujan: el eje x recorre solo
+    las horas de atención, día tras día, para no gastar espacio en noches.
     """
     aplicar_estilo()
+    semana = semana.dropna(subset=["p50"]).sort_values("fecha_hora").reset_index(drop=True)
     fig, ax = plt.subplots(figsize=(12, 4.6))
-    x = semana["fecha_hora"]
-    ax.fill_between(x, semana["p50"], semana["p80"], color=AZUL_CLARO, linewidth=0, label="Margen hasta P80")
-    ax.plot(x, semana["p50"], color=AZUL, linewidth=2, label="Pronóstico (P50)")
-    ax.plot(x, semana["real"], color=TINTA, linewidth=1.6, marker="o", markersize=3.5, label="Demanda real")
+    dia = semana["fecha_hora"].dt.normalize()
 
-    dias = semana["fecha_hora"].dt.normalize().drop_duplicates()
-    for dia in dias:
-        ax.axvline(dia, color=GRILLA, linewidth=1, zorder=0)
-    ax.set_xticks(dias + pd.Timedelta(hours=12), [f"{NOMBRES_DIA[d.day_of_week][:3]} {d.day}" for d in dias])
+    # Cada día se dibuja por separado, para que las líneas no unan el cierre
+    # de un día con la apertura del siguiente.
+    for i, (_, horas) in enumerate(semana.groupby(dia)):
+        x = horas.index
+        primero = i == 0
+        ax.fill_between(x, horas["p50"], horas["p80"], color=AZUL_CLARO, linewidth=0,
+                        label="Margen hasta P80" if primero else None)
+        ax.plot(x, horas["p50"], color=AZUL, linewidth=2, label="Pronóstico (P50)" if primero else None)
+        ax.plot(x, horas["real"], color=TINTA, linewidth=1.6, marker="o", markersize=3.5,
+                label="Demanda real" if primero else None)
+        if not primero:
+            ax.axvline(x.min() - 0.5, color=EJE, linewidth=1, zorder=0)
+
+    centros = semana.groupby(dia).apply(lambda g: g.index.to_numpy().mean(), include_groups=False)
+    ax.set_xticks(centros.to_numpy(), [f"{NOMBRES_DIA[d.day_of_week]} {d.day}" for d in centros.index])
     ax.tick_params(axis="x", length=0)
     ax.grid(axis="x", visible=False)
-    ax.set_xlim(dias.min(), dias.max() + pd.Timedelta(days=1))
+    ax.set_xlim(-0.8, len(semana) - 0.2)
     ax.set_ylim(bottom=0)
     ax.set_ylabel("Pedidos por hora")
     ax.set_title(titulo or "Demanda real frente al pronóstico", pad=28)
