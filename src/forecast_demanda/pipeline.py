@@ -11,7 +11,7 @@ import argparse
 import numpy as np
 import pandas as pd
 
-from forecast_demanda import evaluacion, graficos, pronostico, reportes
+from forecast_demanda import evaluacion, fechas_especiales, graficos, pronostico, reportes
 from forecast_demanda.config import cargar_config, ruta_proyecto
 
 
@@ -83,6 +83,8 @@ def ejecutar(ruta_config: str, semana: str | None = None) -> dict:
         titulo=f"Dotación sugerida · semana del {inicio:%d/%m/%Y}",
         cambios_de_turno=config["dotacion"].get("cambios_de_turno"),
         cuantil=config["dotacion"]["cuantil"],
+        nombre_demanda=config["demanda"]["nombre"],
+        etiquetas=fechas_especiales.etiquetas_semana(pd.Timestamp(resultado["fecha"].min()), config),
     )
     print(f"   {csv}\n   {excel}")
 

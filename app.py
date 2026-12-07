@@ -264,10 +264,14 @@ def grilla_personas(plan: pd.DataFrame, etiquetas: dict | None = None):
     ).map(lambda v: f"background-color: {graficos.FONDO_VACIO}" if v == "" else "")
 
 
-def excel_en_memoria(resultado: pd.DataFrame, titulo: str, cambios: list[int], cuantil: float) -> bytes:
+def excel_en_memoria(
+    resultado: pd.DataFrame, titulo: str, cambios: list[int], cuantil: float,
+    nombre: str, etiquetas: dict, notas: list[str],
+) -> bytes:
     with tempfile.TemporaryDirectory() as carpeta:
         ruta = reportes.escribir_excel(
-            resultado, Path(carpeta) / "dotacion.xlsx", titulo=titulo, cambios_de_turno=cambios, cuantil=cuantil
+            resultado, Path(carpeta) / "dotacion.xlsx", titulo=titulo, cambios_de_turno=cambios, cuantil=cuantil,
+            nombre_demanda=nombre, etiquetas=etiquetas, notas=notas,
         )
         return ruta.read_bytes()
 
@@ -1024,10 +1028,20 @@ with pestana_modelo:
 
 # Descargas ----------------------------------------------------------------------
 with pestana_descargas:
-    st.markdown("**Para armar los turnos:** el Excel trae un resumen por día, los turnos y una hoja por día con cada hora.")
+    st.markdown(
+        "**Para la cartelera:** el Excel se abre listo para imprimir. La primera hoja es la grilla de la semana con "
+        "colores según la carga; después vienen el resumen, los turnos y una hoja por día con cada hora."
+    )
+    notas_excel = [frase_fechas] if frase_fechas else []
+    if ajustes_eventos.get(sucursal) is not None:
+        notas_excel += [eventos.frase(e, nombre_demanda, graficos.NOMBRES_DIA).replace("**", "")
+                        for _, e in ajustes_eventos[sucursal].iterrows()]
     st.download_button(
-        "Descargar Excel del plan",
-        excel_en_memoria(resultado, f"Dotación sugerida · semana del {semana:%d/%m/%Y}", cambios, cuantil),
+        "Descargar Excel para imprimir",
+        excel_en_memoria(
+            resultado, f"Dotación sugerida · semana del {semana:%d/%m/%Y}", cambios, cuantil,
+            nombre_demanda, etiquetas_con_eventos, notas_excel,
+        ),
         "dotacion_semanal.xlsx",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         type="primary",

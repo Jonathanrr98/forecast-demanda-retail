@@ -7,7 +7,9 @@
 
 import argparse
 
-from forecast_demanda import pipeline, pronostico, reportes
+import pandas as pd
+
+from forecast_demanda import fechas_especiales, pipeline, pronostico, reportes
 from forecast_demanda.config import cargar_config, ruta_proyecto
 
 
@@ -44,6 +46,8 @@ def main() -> None:
                 salidas / "dotacion_semanal.xlsx",
                 cambios_de_turno=config["dotacion"].get("cambios_de_turno"),
                 cuantil=config["dotacion"]["cuantil"],
+                nombre_demanda=config["demanda"]["nombre"],
+                etiquetas=fechas_especiales.etiquetas_semana(pd.Timestamp(resultado["fecha"].min()), config),
             )
         )
 

@@ -156,7 +156,12 @@ principal,2011-12-05,8,5.6,7.3,2,gradient_boosting
 principal,2011-12-05,9,7.6,9.4,2,gradient_boosting
 ```
 
-También se genera `outputs/dotacion_semanal.xlsx`, con un resumen por día, una hoja por día con el detalle por hora y, si se configuran los cambios de turno, una hoja con la dotación por turno.
+Si en la app se cargan eventos, se suma una columna `evento` al final; las columnas anteriores no cambian.
+
+También se genera `outputs/dotacion_semanal.xlsx`, **listo para imprimir y pegar en la cartelera** (A4, ajustado al ancho de la página):
+- **Semana:** la grilla de días por horas con las personas de cada franja, coloreada según la carga, con los feriados y eventos marcados;
+- **Resumen** por día y, si se configuran los cambios de turno, **Turnos**;
+- **una hoja por día** con cada franja, lo esperado y las personas.
 
 ---
 
