@@ -16,7 +16,11 @@ Se configura en el YAML, sin tocar código:
         sucursal: Local      # opcional
 
 Si la fecha y la hora vienen en columnas separadas, se indican `fecha` y
-`hora` en lugar de `fecha_hora`.
+`hora` en lugar de `fecha_hora`. Si no hay número de ticket, se omite
+`ticket_id` y cada fila cuenta como una venta.
+
+Si el archivo ya trae totales por hora (por ejemplo, una exportación con
+"clientes por hora"), se usa `totales_por_hora` en lugar de `convertir`.
 
 Opcionales:
     url: https://...          # se descarga a `ruta` si el archivo no existe
@@ -53,32 +57,101 @@ def cargar(fuente: dict, carpeta_cache: Path | None = None) -> pd.DataFrame:
     return convertir(crudo, fuente["columnas"], fuente.get("formato_fecha"))
 
 
-def convertir(crudo: pd.DataFrame, columnas: dict, formato_fecha: str | None = None) -> pd.DataFrame:
-    """Convierte un DataFrame crudo al formato estándar según el mapeo de columnas."""
-    datos = pd.DataFrame()
+def _texto_fecha_hora(crudo: pd.DataFrame, columnas: dict) -> pd.Series:
+    """Une fecha y hora en un texto. Acepta columnas ya leídas como fechas (Excel)."""
     if "fecha_hora" in columnas:
-        texto = crudo[columnas["fecha_hora"]].astype(str)
-    elif "fecha" in columnas and "hora" in columnas:
-        texto = crudo[columnas["fecha"]].astype(str) + " " + crudo[columnas["hora"]].astype(str)
-    else:
-        raise ValueError("Indique 'fecha_hora', o bien 'fecha' y 'hora', en fuente.columnas.")
+        valores = crudo[columnas["fecha_hora"]]
+        if pd.api.types.is_datetime64_any_dtype(valores):
+            return valores.dt.strftime("%Y-%m-%d %H:%M:%S")
+        return valores.astype(str)
+    if "fecha" in columnas and "hora" in columnas:
+        fecha, hora = crudo[columnas["fecha"]], crudo[columnas["hora"]]
+        if pd.api.types.is_datetime64_any_dtype(fecha):
+            fecha = fecha.dt.strftime("%Y-%m-%d")
+        if pd.api.types.is_datetime64_any_dtype(hora):
+            hora = hora.dt.strftime("%H:%M:%S")
+        return fecha.astype(str) + " " + hora.astype(str)
+    raise ValueError("Indica 'fecha_hora', o bien 'fecha' y 'hora', en las columnas.")
+
+
+def leer_fechas(texto: pd.Series, formato_fecha: str | None = None) -> pd.Series:
+    """Convierte textos a fechas. Los que no se pueden leer quedan como NaT.
+
+    Sin formato explícito se asume día antes que mes (01/02/2024 es el 1 de
+    febrero), como se escribe en Uruguay y casi toda Latinoamérica. Las fechas
+    ISO (2024-02-01) se leen bien igual.
+    """
+    texto = texto.astype(str).str.strip()
     if formato_fecha:
-        datos["fecha_hora"] = pd.to_datetime(texto, format=formato_fecha)
+        return pd.to_datetime(texto, format=formato_fecha, errors="coerce")
+    es_iso = texto.str.match(r"^\d{4}-")
+    fechas = pd.Series(pd.NaT, index=texto.index, dtype="datetime64[ns]")
+    if es_iso.any():
+        fechas[es_iso] = pd.to_datetime(texto[es_iso], format="ISO8601", errors="coerce")
+    if (~es_iso).any():
+        fechas[~es_iso] = pd.to_datetime(texto[~es_iso], dayfirst=True, format="mixed", errors="coerce")
+    return fechas
+
+
+def _anotar(informe: dict | None, clave: str, valor: int) -> None:
+    if informe is not None:
+        informe[clave] = informe.get(clave, 0) + int(valor)
+
+
+def convertir(
+    crudo: pd.DataFrame, columnas: dict, formato_fecha: str | None = None, informe: dict | None = None
+) -> pd.DataFrame:
+    """Convierte un DataFrame crudo al formato estándar según el mapeo de columnas.
+
+    Las filas con fecha ilegible y las de unidades no positivas se descartan.
+    Si se pasa `informe` (un diccionario), se anotan ahí cuántas filas se
+    leyeron y cuántas se descartaron por cada motivo.
+    """
+    _anotar(informe, "filas_leidas", len(crudo))
+    datos = pd.DataFrame(index=crudo.index)
+    datos["fecha_hora"] = leer_fechas(_texto_fecha_hora(crudo, columnas), formato_fecha)
+    if columnas.get("ticket_id"):
+        datos["ticket_id"] = crudo[columnas["ticket_id"]]
     else:
-        # Sin formato explícito se asume día antes que mes (01/02/2024 es el
-        # 1 de febrero), como se escribe en Uruguay y casi toda Latinoamérica.
-        # Las fechas ISO (2024-02-01) se leen bien igual.
-        es_iso = texto.str.strip().str.match(r"^\d{4}-")
-        fechas = pd.Series(pd.NaT, index=texto.index, dtype="datetime64[ns]")
-        fechas[es_iso] = pd.to_datetime(texto[es_iso], format="ISO8601")
-        fechas[~es_iso] = pd.to_datetime(texto[~es_iso], dayfirst=True, format="mixed")
-        datos["fecha_hora"] = fechas
-    datos["ticket_id"] = crudo[columnas["ticket_id"]]
+        # Sin número de ticket, cada fila es una venta distinta.
+        datos["ticket_id"] = crudo.index.astype(str)
+
+    sin_fecha = datos["fecha_hora"].isna()
+    _anotar(informe, "fecha_ilegible", sin_fecha.sum())
+    datos = datos[~sin_fecha]
 
     if "unidades" in columnas:
-        datos["unidades"] = pd.to_numeric(crudo[columnas["unidades"]], errors="coerce")
+        datos["unidades"] = pd.to_numeric(crudo.loc[datos.index, columnas["unidades"]], errors="coerce")
         # Devoluciones y ajustes no son demanda.
-        datos = datos[datos["unidades"] > 0]
+        no_positivas = ~(datos["unidades"] > 0)
+        _anotar(informe, "unidades_no_positivas", no_positivas.sum())
+        datos = datos[~no_positivas]
     if "sucursal" in columnas:
         datos["sucursal"] = crudo.loc[datos.index, columnas["sucursal"]]
     return datos.reset_index(drop=True)
+
+
+def totales_por_hora(
+    crudo: pd.DataFrame, columnas: dict, formato_fecha: str | None = None, informe: dict | None = None
+) -> pd.DataFrame:
+    """Lee un archivo que ya trae la demanda sumada por hora.
+
+    `columnas` indica la fecha y hora (como en `convertir`), `cantidad` (la
+    columna con clientes, tickets o ventas de esa hora) y, si hay, `sucursal`.
+    Devuelve el mismo formato que `datos.agregar_por_hora`.
+    """
+    _anotar(informe, "filas_leidas", len(crudo))
+    datos = pd.DataFrame(index=crudo.index)
+    datos["fecha_hora"] = leer_fechas(_texto_fecha_hora(crudo, columnas), formato_fecha).dt.floor("h")
+    datos["tickets"] = pd.to_numeric(crudo[columnas["cantidad"]], errors="coerce")
+    datos["sucursal"] = crudo[columnas["sucursal"]].astype(str) if columnas.get("sucursal") else "principal"
+
+    sin_fecha = datos["fecha_hora"].isna()
+    sin_cantidad = ~sin_fecha & ~(datos["tickets"] >= 0)
+    _anotar(informe, "fecha_ilegible", sin_fecha.sum())
+    _anotar(informe, "cantidad_invalida", sin_cantidad.sum())
+    datos = datos[~sin_fecha & ~sin_cantidad]
+
+    agregado = datos.groupby(["sucursal", "fecha_hora"], as_index=False)["tickets"].sum()
+    agregado["unidades"] = agregado["tickets"]
+    return agregado

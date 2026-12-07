@@ -148,3 +148,36 @@ def test_csv_generico_asume_dia_antes_que_mes_y_lee_iso():
     )
     df = csv_generico.convertir(crudo, {"fecha_hora": "cuando", "ticket_id": "ticket"})
     assert list(df["fecha_hora"]) == [pd.Timestamp("2024-02-01 09:15"), pd.Timestamp("2024-02-01 10:30")]
+
+
+def test_csv_generico_sin_ticket_cuenta_cada_fila_y_descarta_fechas_ilegibles():
+    crudo = pd.DataFrame({"cuando": ["2024-02-01 09:15", "no es fecha", "2024-02-01 09:40"]})
+    informe = {}
+    df = csv_generico.convertir(crudo, {"fecha_hora": "cuando"}, informe=informe)
+    assert len(df) == 2
+    assert df["ticket_id"].nunique() == 2
+    assert informe == {"filas_leidas": 3, "fecha_ilegible": 1}
+
+
+def test_csv_generico_acepta_fechas_ya_leidas_desde_excel():
+    import datetime as dt
+
+    crudo = pd.DataFrame(
+        {"dia": pd.to_datetime(["2024-02-01", "2024-02-02"]), "hora": [dt.time(9, 15), dt.time(18, 5)], "t": [1, 2]}
+    )
+    df = csv_generico.convertir(crudo, {"fecha": "dia", "hora": "hora", "ticket_id": "t"})
+    assert list(df["fecha_hora"]) == [pd.Timestamp("2024-02-01 09:15"), pd.Timestamp("2024-02-02 18:05")]
+
+
+def test_totales_por_hora_suma_por_franja_y_descarta_cantidades_invalidas():
+    crudo = pd.DataFrame(
+        {
+            "hora": ["2024-02-01 09:00", "2024-02-01 09:30", "2024-02-01 10:00", "2024-02-01 11:00"],
+            "clientes": [4, 3, "x", 5],
+        }
+    )
+    informe = {}
+    agregado = csv_generico.totales_por_hora(crudo, {"fecha_hora": "hora", "cantidad": "clientes"}, informe=informe)
+    assert list(agregado["tickets"]) == [7, 5]
+    assert list(agregado.columns) == ["sucursal", "fecha_hora", "tickets", "unidades"]
+    assert informe["cantidad_invalida"] == 1
