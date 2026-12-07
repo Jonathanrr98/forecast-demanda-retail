@@ -11,6 +11,7 @@ Particularidades que se tratan aquí:
   negativos (ajustes contables, regalos): no son ventas y se quitan.
 """
 
+import json
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -31,14 +32,18 @@ def descargar(ruta_zip: Path, url: str = URL) -> Path:
     return ruta_zip
 
 
-def leer_crudo(ruta_zip: Path) -> pd.DataFrame:
-    """Lee las dos hojas del Excel y quita la superposición entre ellas."""
+def leer_crudo(ruta_zip: Path) -> tuple[pd.DataFrame, int]:
+    """Lee las dos hojas del Excel y quita la superposición entre ellas.
+
+    Devuelve los datos y cuántas filas repetidas se quitaron.
+    """
     tipos = {"Invoice": str, "StockCode": str, "Description": str}
     with zipfile.ZipFile(ruta_zip) as z, z.open(ARCHIVO_EXCEL) as archivo:
         hojas = pd.read_excel(archivo, sheet_name=None, dtype=tipos)
     primera, segunda = list(hojas.values())
     repetidas = primera["Invoice"].isin(set(segunda["Invoice"]))
-    return pd.concat([primera[~repetidas], segunda], ignore_index=True)
+    unido = pd.concat([primera[~repetidas], segunda], ignore_index=True)
+    return unido, int(repetidas.sum())
 
 
 def limpiar(crudo: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
@@ -83,8 +88,12 @@ def cargar(fuente: dict, carpeta_cache: Path) -> pd.DataFrame:
         return pd.read_parquet(cache)
 
     ruta_zip = descargar(Path(fuente["ruta"]), fuente.get("url", URL))
-    limpio, reporte = limpiar(leer_crudo(ruta_zip))
+    crudo, filas_repetidas = leer_crudo(ruta_zip)
+    limpio, reporte = limpiar(crudo)
+    reporte = {"filas_repetidas_entre_hojas": filas_repetidas, **reporte}
     print("Limpieza Online Retail II:", reporte)
     cache.parent.mkdir(parents=True, exist_ok=True)
     limpio.to_parquet(cache, index=False)
+    with open(cache.with_name("reporte_limpieza_uci.json"), "w", encoding="utf-8") as archivo:
+        json.dump(reporte, archivo, indent=2)
     return limpio
