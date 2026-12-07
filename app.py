@@ -36,7 +36,7 @@ DESCRIPCION_DEMO = {
     "panaderia_edimburgo": "una panadería de Edimburgo, entre octubre de 2016 y abril de 2017",
     "demo_uci": "una tienda online del Reino Unido, entre 2009 y 2011",
 }
-PLANES = {0.5: "Plan ajustado", 0.8: "Plan con margen"}
+PLANES = {0.5: "Plan ajustado", 0.8: "Plan con margen", 0.9: "Plan prudente"}
 NOMBRES_METODO = {
     "naive_estacional": "Repetir la semana anterior",
     "promedio_4sem": "Promedio de las últimas 4 semanas",
@@ -354,10 +354,10 @@ with st.sidebar.expander("Personal", expanded=True):
         "unos minutos (método Erlang C, el de los centros de atención).",
     )
     cuantil = st.radio(
-        "Tipo de plan", [0.5, 0.8], index=1, horizontal=True, format_func=lambda q: PLANES[q],
-        help="Ajustado: planifica para la cantidad de clientes más probable; usa menos horas, pero queda "
-        "corto más seguido. Con margen: planifica para un día algo más cargado de lo normal; alcanza en "
-        "unas 8 de cada 10 horas.",
+        "Tipo de plan", [0.5, 0.8, 0.9], index=1, format_func=lambda q: PLANES[q].replace("Plan ", "").capitalize(),
+        help="Ajustado: para la cantidad de clientes más probable; usa menos horas, pero queda corto más "
+        "seguido. Con margen (recomendado): alcanza en unas 8 de cada 10 horas. Prudente: alcanza en unas "
+        "9 de cada 10, con más horas de trabajo.",
     )
     minimo = st.number_input(
         "Mínimo de personas por hora", 0, 20, int(actual["dotacion_minima"]),
@@ -626,6 +626,21 @@ if backtest_local is not None and not backtest_local.empty:
                   "en la barra lateral para ver el ahorro en dinero.")
     frase_intercambio = resumen.frase_intercambio(plan_h, fija_h, corto_plan, corto_fija, fijas)
     st.markdown(f"⚖️ {frase_intercambio}")
+    cortas_por_plan = {
+        q: dotacion.costo_de_equivocarse(
+            backtest_local["real"],
+            dotacion.calcular_personas(backtest_local[f"{elegido}_p{round(q * 100)}"], config_dotacion),
+            config_dotacion,
+        )["porcentaje_horas_con_faltante"]
+        for q in PLANES
+    }
+    if cortas_por_plan[cuantil] > cortas_por_plan[0.8]:
+        st.warning(
+            f"Con el {nombre_plan}, el {porcentaje(cortas_por_plan[cuantil])} de las horas quedaría corto de "
+            f"personal; con el plan con margen, el {porcentaje(cortas_por_plan[0.8])}. Úsalo si prefieres ahorrar "
+            "horas sabiendo que algunas van a quedar cortas.",
+            icon="⚠️",
+        )
 else:
     c2.metric("Vs. personal fijo", "—", help="Hace falta más historia para probar el plan con semanas pasadas.")
     c3.metric("Horas cortas de personal", "—", help="Hace falta más historia para probar el plan con semanas pasadas.")
@@ -711,8 +726,10 @@ with pestana_plan:
         planes = {
             f"{max(tipica - 1, 1)} personas fijas": np.full(n, max(tipica - 1, 1)),
             f"{tipica} personas fijas": np.full(n, tipica),
-            "Plan ajustado": dotacion.calcular_personas(backtest_local[f"{elegido}_p50"], config_dotacion),
-            "Plan con margen": dotacion.calcular_personas(backtest_local[f"{elegido}_p80"], config_dotacion),
+            **{
+                nombre: dotacion.calcular_personas(backtest_local[f"{elegido}_p{round(q * 100)}"], config_dotacion)
+                for q, nombre in PLANES.items()
+            },
         }
         costos = pd.DataFrame(
             {nombre: dotacion.costo_de_equivocarse(backtest_local["real"], s, config_dotacion) for nombre, s in planes.items()}
@@ -781,12 +798,14 @@ with pestana_modelo:
         st.markdown(
             f"En las últimas {semanas_prueba} semanas, el pronóstico se equivocó en un **{porcentaje(error)}** "
             f"de los {nombre_demanda}. Repetir la semana anterior se equivocaba en un {porcentaje(error_simple)}. "
-            f"El plan con margen alcanzó en el **{porcentaje(cobertura)}** de las horas (lo esperado: cerca del 80 %)."
+            f"El plan con margen alcanzó en el **{porcentaje(cobertura)}** de las horas (lo esperado: cerca del 80 %; "
+            "las primeras semanas de prueba no tienen corrección, porque no hay semanas anteriores con qué hacerla)."
         )
         tabla_metricas = metricas.rename(index=NOMBRES_METODO, columns={
             "MAE": f"Error promedio ({nombre_demanda} por hora)",
             "WAPE": "Cuánto se equivoca (en %)",
             "cobertura_P80": "Cobertura del plan con margen",
+            "cobertura_P90": "Cobertura del plan prudente",
         })
         tabla_metricas.index.name = "Método"
         tabla_metricas.insert(0, "Elegido", ["✓" if m == metodo_elegido else "" for m in metricas.index])
@@ -795,9 +814,31 @@ with pestana_modelo:
                 f"Error promedio ({nombre_demanda} por hora)": "{:.1f}",
                 "Cuánto se equivoca (en %)": "{:.0%}",
                 "Cobertura del plan con margen": "{:.0%}",
+                "Cobertura del plan prudente": "{:.0%}",
             }),
             width="stretch",
         )
+
+        calibracion_local = artefacto.get("calibracion")
+        if calibracion_local is not None:
+            calibracion_local = calibracion_local.query("sucursal == @sucursal and metodo == @metodo_elegido")
+        if calibracion_local is not None and not calibracion_local.empty:
+            st.markdown("**Corrección del margen**")
+            st.caption(
+                "Los planes con margen y prudente se corrigen con los errores de las semanas anteriores, para que "
+                "alcancen en la proporción de horas que prometen. Para medirlo sin hacer trampa, cada semana se "
+                f"corrigió solo con las anteriores ({int(calibracion_local['semanas_medidas'].iloc[0])} semanas medidas)."
+            )
+            st.dataframe(
+                pd.DataFrame({
+                    "Plan": [PLANES[q] for q in calibracion_local["cuantil"]],
+                    "Promete alcanzar en": [porcentaje(q) for q in calibracion_local["cuantil"]],
+                    "Sin corregir": [porcentaje(v) for v in calibracion_local["cobertura_antes"]],
+                    "Corregido": [porcentaje(v) for v in calibracion_local["cobertura_despues"]],
+                }),
+                hide_index=True,
+                width="stretch",
+            )
         semanas = sorted(backtest_local["semana"].unique())
         mediana = evaluacion.semana_mediana(backtest_local, metodo_elegido)
         semana_grafico = st.select_slider(
@@ -822,9 +863,11 @@ with pestana_modelo:
                 "pronosticó entera con los datos hasta el domingo anterior, sin mirar el futuro.\n"
                 "- **Cuánto se equivoca (en %)** es el WAPE: la suma de los errores absolutos dividida por la "
                 "demanda total. El error promedio por hora es el MAE.\n"
-                "- **Plan ajustado y plan con margen** son los cuantiles P50 y P80 del pronóstico: el P80 es "
-                "una cantidad que, en teoría, no se supera en 8 de cada 10 horas. La cobertura mide cuántas veces "
-                "se cumplió.\n"
+                "- **Plan ajustado, con margen y prudente** son los cuantiles P50, P80 y P90 del pronóstico: el "
+                "P80 es una cantidad que, en teoría, no se supera en 8 de cada 10 horas. La cobertura mide cuántas "
+                "veces se cumplió.\n"
+                "- **Corrección del margen**: ajuste conformal de los cuantiles superiores con los residuos de las "
+                "semanas de prueba anteriores, escalado con la raíz del P50 (ver `calibracion.py`).\n"
                 "- **Métodos comparados**: repetir la misma hora de la semana anterior, el promedio de las "
                 "últimas 4 semanas, y un modelo de *gradient boosting* con pérdida por cuantiles "
                 "(`HistGradientBoostingRegressor` de scikit-learn) con variables de calendario y de semanas "

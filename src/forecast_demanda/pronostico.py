@@ -11,7 +11,7 @@ from pathlib import Path
 import joblib
 import pandas as pd
 
-from forecast_demanda import calendario, datos, dotacion, evaluacion, features
+from forecast_demanda import calendario, calibracion, datos, dotacion, evaluacion, features
 from forecast_demanda.adaptadores import cargar_agregado
 from forecast_demanda.config import ruta_proyecto
 from forecast_demanda.modelos import crear_metodo
@@ -50,7 +50,7 @@ def entrenar_serie(serie: pd.DataFrame, horarios: dict, config: dict) -> dict:
     tabla = features.agregar_features(serie, config["demanda"]["variable"])
     config_modelo = config["modelo"]
 
-    metodos, metricas, backtests = {}, {}, []
+    metodos, metricas, backtests, ajustes, calibraciones = {}, {}, [], {}, []
     for sucursal, del_local in tabla.groupby("sucursal"):
         modelables = del_local[features.filas_modelables(del_local)]
         semanas_historia = modelables["semana"].nunique()
@@ -66,9 +66,17 @@ def entrenar_serie(serie: pd.DataFrame, horarios: dict, config: dict) -> dict:
             print(f"[{sucursal}] {semanas_historia} semanas de historia: se usa {elegido}.")
         else:
             resultado = evaluacion.backtest(del_local, config_modelo)
+            if config_modelo.get("calibrar", True):
+                resultado, cobertura = calibracion.calibrar_backtest(
+                    resultado, evaluacion.METODOS, config_modelo["cuantiles"],
+                    config_modelo.get("semanas_minimas_calibracion", 2),
+                )
+                calibraciones.append(cobertura)
             metricas[sucursal] = evaluacion.tabla_metricas(resultado)
             backtests.append(resultado)
             elegido = evaluacion.elegir_metodo(metricas[sucursal])
+            if config_modelo.get("calibrar", True):
+                ajustes[sucursal] = calibracion.ajustes_finales(resultado, elegido, config_modelo["cuantiles"])
             print(f"[{sucursal}] métricas de backtesting:\n{metricas[sucursal].round(3)}")
             print(f"[{sucursal}] método elegido: {elegido}")
 
@@ -83,6 +91,10 @@ def entrenar_serie(serie: pd.DataFrame, horarios: dict, config: dict) -> dict:
         "horarios": horarios,
         "metricas": metricas,
         "backtest": pd.concat(backtests, ignore_index=True) if backtests else None,
+        # Ajuste de los cuantiles superiores por sucursal, y la cobertura antes y
+        # después de calibrar en las semanas de prueba.
+        "ajustes_cuantiles": ajustes,
+        "calibracion": pd.concat(calibraciones, ignore_index=True) if calibraciones else None,
     }
 
 
@@ -170,6 +182,8 @@ def _pronosticar_semana(artefacto: dict, serie: pd.DataFrame, config: dict, sema
         tabla = features.agregar_features(pd.concat([historia, futura], ignore_index=True), config["demanda"]["variable"])
         a_pronosticar = tabla[(tabla["semana"] == semana) & tabla["abierto"]]
         pronostico = metodo.predict(a_pronosticar)
+        if artefacto.get("ajustes_cuantiles", {}).get(sucursal):
+            pronostico = calibracion.aplicar_al_pronostico(pronostico, artefacto["ajustes_cuantiles"][sucursal])
         pronostico = dotacion.agregar_dotacion(pronostico, config["dotacion"])
         pronostico["sucursal"] = sucursal
         pronostico["fecha_hora"] = a_pronosticar["fecha_hora"]

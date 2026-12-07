@@ -1,4 +1,4 @@
-metodo,MAE,WAPE,cobertura_P80
-naive_estacional,2.7443,0.4661,0.8504
-promedio_4sem,2.2008,0.3738,0.8333
-gradient_boosting,2.0868,0.3544,0.7462
+metodo,MAE,WAPE,cobertura_P80,cobertura_P90
+naive_estacional,2.7443,0.4661,0.8504,0.9394
+promedio_4sem,2.2008,0.3738,0.8144,0.8996
+gradient_boosting,2.0868,0.3544,0.7841,0.8902

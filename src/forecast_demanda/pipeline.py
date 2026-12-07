@@ -68,6 +68,8 @@ def ejecutar(ruta_config: str, semana: str | None = None) -> dict:
     salidas.mkdir(parents=True, exist_ok=True)
     for sucursal, metricas in artefacto["metricas"].items():
         metricas.round(4).to_csv(salidas / f"metricas_backtest_{sucursal}.csv")
+    if artefacto.get("calibracion") is not None:
+        artefacto["calibracion"].round(4).to_csv(salidas / "calibracion_cuantiles.csv", index=False)
 
     print("2/3 Pronóstico y dotación")
     resultado = pronostico.pronosticar(config, semana)

@@ -72,21 +72,17 @@ def backtest(datos: pd.DataFrame, config_modelo: dict, metodos: list[str] = METO
     return pd.concat(resultados, ignore_index=True)
 
 
-def tabla_metricas(resultados: pd.DataFrame, metodos: list[str] = METODOS, cuantil_superior: str = "p80") -> pd.DataFrame:
-    """MAE y WAPE del P50, y cobertura del cuantil superior, por método."""
+def tabla_metricas(resultados: pd.DataFrame, metodos: list[str] = METODOS) -> pd.DataFrame:
+    """MAE y WAPE del P50, y cobertura de cada cuantil superior (P80, P90...), por método."""
     filas = []
     for nombre in metodos:
         punto = resultados[f"{nombre}_p50"]
-        filas.append(
-            {
-                "metodo": nombre,
-                "MAE": mae(resultados["real"], punto),
-                "WAPE": wape(resultados["real"], punto),
-                f"cobertura_{cuantil_superior.upper()}": cobertura(
-                    resultados["real"], resultados[f"{nombre}_{cuantil_superior}"]
-                ),
-            }
-        )
+        fila = {"metodo": nombre, "MAE": mae(resultados["real"], punto), "WAPE": wape(resultados["real"], punto)}
+        for columna in sorted(c for c in resultados.columns if c.startswith(f"{nombre}_p") and c[len(nombre) + 2:].isdigit()):
+            sufijo = columna[len(nombre) + 1:]
+            if sufijo != "p50":
+                fila[f"cobertura_{sufijo.upper()}"] = cobertura(resultados["real"], resultados[columna])
+        filas.append(fila)
     return pd.DataFrame(filas).set_index("metodo")
 
 

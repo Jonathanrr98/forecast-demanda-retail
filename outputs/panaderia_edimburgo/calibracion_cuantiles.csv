@@ -1,0 +1,7 @@
+sucursal,metodo,cuantil,semanas_medidas,cobertura_antes,cobertura_despues
+principal,naive_estacional,0.8,6,0.8485,0.8485
+principal,naive_estacional,0.9,6,0.9444,0.9444
+principal,promedio_4sem,0.8,6,0.8182,0.7929
+principal,promedio_4sem,0.9,6,0.9167,0.8838
+principal,gradient_boosting,0.8,6,0.7626,0.8131
+principal,gradient_boosting,0.9,6,0.8561,0.9167

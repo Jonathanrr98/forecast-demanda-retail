@@ -41,7 +41,12 @@ DEFAULTS = {
     "modelo": {
         "semanas_prueba": 10,
         "semanas_historia_minima": 8,
-        "cuantiles": [0.5, 0.8],
+        # P50: plan ajustado; P80: plan con margen; P90: plan prudente.
+        "cuantiles": [0.5, 0.8, 0.9],
+        # Corrige el P80 y el P90 con los errores de las semanas de prueba
+        # (ajuste conformal, ver calibracion.py).
+        "calibrar": True,
+        "semanas_minimas_calibracion": 2,
         "semilla": 42,
     },
     "dotacion": {

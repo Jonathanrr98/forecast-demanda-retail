@@ -108,7 +108,8 @@ def escribir_excel(
         resumen.to_excel(excel, sheet_name="Resumen", index=False, startrow=2)
         hoja = excel.sheets["Resumen"]
         hoja["A1"] = titulo or "Dotación sugerida para la semana"
-        hoja["A2"] = f"Personas calculadas con el pronóstico P{round(cuantil * 100)}. Una franja = una hora."
+        nombre_plan = {0.5: "plan ajustado", 0.8: "plan con margen", 0.9: "plan prudente"}.get(cuantil, f"P{round(cuantil * 100)}")
+        hoja["A2"] = f"Personas calculadas con el {nombre_plan}. Una franja = una hora."
         if cambios_de_turno:
             turnos = dotacion_por_turno(tabla, cambios_de_turno)
             turnos[["sucursal", "fecha", "dia", "turno", "horario", "personas", "horas_persona_turno"]].rename(

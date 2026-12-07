@@ -14,7 +14,7 @@ La app web permite probarlo con dos demos o con **las ventas de tu propio comerc
 
 1. **Sube tus ventas** en CSV o Excel, tal como salen de la caja: una fila por venta (con o sin número de ticket) o totales por hora. Las columnas se reconocen por su nombre y se pueden corregir.
 2. **Revisa cómo se leyeron**: período, filas descartadas y por qué, y el horario detectado de cada día, antes de pronosticar.
-3. **Ajusta y descarga**: capacidad por persona o Erlang C, margen P50 o P80, y opcionalmente el costo de una hora de trabajo. Obtienes las horas-persona de la semana, la comparación con una dotación fija y el Excel y el CSV del plan.
+3. **Ajusta y descarga**: capacidad por persona o Erlang C, el tipo de plan (ajustado, con margen o prudente), y opcionalmente el costo de una hora de trabajo. Obtienes las horas-persona de la semana, la comparación con una dotación fija y el Excel y el CSV del plan.
 4. **Arma los turnos**: indica a qué hora cambia el turno y la app sugiere cuántas personas poner en cada uno, con lo que cuesta cubrir cada turno con su hora más exigente frente a ajustar hora a hora.
 
 También se puede elegir planificar una o dos semanas más adelante, y **descargar la configuración** usada (`mi_comercio.yaml`) para correr lo mismo cada semana con la línea de comandos.
@@ -31,7 +31,7 @@ streamlit run app.py
 
 Backtesting con origen móvil: en cada una de las últimas 10 semanas completas se entrenó solo con el pasado y se pronosticó la semana entera, hora por hora, como si fuera el domingo anterior. Métricas sobre 590 horas abiertas.
 
-| método | MAE (pedidos/hora) | WAPE | cobertura del P80 |
+| método | MAE (pedidos/hora) | WAPE | cobertura del P80 sin corregir |
 |---|---:|---:|---:|
 | Naive estacional (misma hora, semana anterior) | 3,45 | 37,0 % | 79,8 % |
 | Promedio de las últimas 4 semanas | 3,08 | 33,0 % | 74,2 % |
@@ -39,7 +39,20 @@ Backtesting con origen móvil: en cada una de las últimas 10 semanas completas 
 
 - El modelo reduce el error un **9,8 %** frente al mejor baseline y le gana en **9 de las 10 semanas**. La ventaja es clara en el pico de noviembre (26,3 % contra 30,8 % de WAPE) y chica en temporada normal (34,2 % contra 35,9 %).
 - Con unos 9 pedidos por hora, buena parte del error que queda es azar: si las llegadas fueran Poisson, incluso un pronóstico perfecto del promedio tendría un MAE cercano a 2,3.
-- El P80 cubre el 75 % de las horas, **algo menos del 80 % que promete**: el modelo es levemente optimista.
+- Sin corregir, el P80 cubría el 75 % de las horas, **algo menos del 80 % que promete**: el modelo era levemente optimista. Por eso se agregó una corrección del margen (ver abajo).
+
+### Corrección del margen (P80 y P90)
+
+Los cuantiles superiores se corrigen con un **ajuste conformal simple**: se mide cuánto se quedaron cortos en semanas ya conocidas y se les suma lo necesario, escalado con la raíz del P50. Para medirlo sin hacer trampa, cada semana de prueba se corrigió **solo con las semanas de prueba anteriores**; las dos primeras quedan sin corregir y no se cuentan.
+
+| | promete | sin corregir | corregido |
+|---|---:|---:|---:|
+| Tienda online, P80 (8 semanas) | 80 % | 75,2 % | **79,9 %** |
+| Tienda online, P90 (8 semanas) | 90 % | 84,7 % | **89,8 %** |
+| Panadería, P80 (6 semanas) | 80 % | 76,3 % | **81,3 %** |
+| Panadería, P90 (6 semanas) | 90 % | 85,6 % | **91,7 %** |
+
+La corrección no cambia el P50, así que el error del pronóstico (WAPE) es el mismo.
 
 ![Demanda real frente al pronóstico](reports/figures/02_real_vs_pronostico.png)
 
@@ -53,12 +66,15 @@ Sobre las mismas 10 semanas, se comparó la dotación de cada plan con la que re
 |---|---:|---:|
 | Fijo: 2 personas siempre | 1.180 | 27,8 % |
 | Fijo: 3 personas siempre | 1.770 | 4,7 % |
-| Pronóstico P50 | 1.181 | 19,3 % |
-| **Pronóstico P80** | **1.448** | **7,6 %** |
+| Plan ajustado (P50) | 1.181 | 19,3 % |
+| P80 sin corregir | 1.448 | 7,6 % |
+| **Plan con margen (P80 corregido)** | **1.495** | **7,1 %** |
+| Plan prudente (P90 corregido) | 1.681 | 3,1 % |
 
 - Con las **mismas horas-persona** que una dotación fija de 2, repartirlas según el pronóstico baja las horas cortas de 27,8 % a 19,3 %.
-- Planificar con el **P80** en lugar del P50 baja las horas cortas de 19,3 % a 7,6 %, a cambio de un 23 % más de horas-persona.
-- El plan P80 usa un **18 % menos de horas-persona** que poner 3 personas siempre.
+- Planificar con el **plan con margen** en lugar del ajustado baja las horas cortas de 19,3 % a 7,1 %, a cambio de un 27 % más de horas-persona.
+- El plan con margen usa un **16 % menos de horas-persona** que poner 3 personas siempre, aunque queda corto en algunas horas más (7,1 % contra 4,7 %).
+- El **plan prudente** usa un 5 % menos de horas-persona que 3 personas fijas **y** queda corto en menos horas (3,1 % contra 4,7 %).
 
 ![De la demanda a las personas](reports/figures/03_dotacion_dia.png)
 
@@ -68,7 +84,7 @@ Para comprobar que el sistema no quedó hecho a medida de un solo conjunto de da
 
 - El patrón es muy distinto: en la panadería el día más fuerte es el **sábado**, cuando la tienda online casi no vende. El horario de cada día se detectó solo.
 - Con apenas 23 semanas de historia, el modelo le gana al mejor baseline **por poco**: 35,4 % contra 37,4 % de WAPE, y gana en 6 de 8 semanas. Sin un año completo de datos no puede aprender la estacionalidad anual.
-- Con dotación por Erlang C, el plan P80 deja cortas el 4,7 % de las horas y usa un 21 % menos de horas-persona que poner siempre 2 personas.
+- Con dotación por Erlang C y el margen corregido, el plan con margen deja cortas el 3,0 % de las horas y usa un 18 % menos de horas-persona que poner siempre 2 personas (que en este período no quedó corto nunca).
 
 ---
 
@@ -92,7 +108,7 @@ Para comprobar que el sistema no quedó hecho a medida de un solo conjunto de da
 ## Cómo funciona
 
 ```
-transacciones ─► adaptador ─► formato estándar ─► serie por hora ─► variables ─► modelo ─► P50 / P80 ─► personas ─► CSV + Excel
+transacciones ─► adaptador ─► formato estándar ─► serie por hora ─► variables ─► modelo ─► P50 / P80 / P90 ─► personas ─► CSV + Excel
  (cualquier fuente)            fecha_hora,        con horario y      calendario    elegido por
                                ticket_id, ...     días cerrados      y rezagos     backtesting
 ```
@@ -100,7 +116,7 @@ transacciones ─► adaptador ─► formato estándar ─► serie por hora �
 - **Adaptadores.** Cada fuente se convierte a un formato estándar con las columnas `fecha_hora`, `ticket_id`, y opcionalmente `unidades` y `sucursal`. Hay un adaptador para UCI y uno **genérico para CSV o Parquet**, que se configura con un mapeo de columnas. Este último es el que usaría la exportación de la caja de un comercio real.
 - **Horario y cierres.** El horario de cada día de la semana se detecta desde los datos, o se fija en la configuración. Los días sin ventas se marcan como cerrados y no se modelan, para no enseñarle al modelo una "demanda 0" que en realidad fue un cierre.
 - **Sin fugas de información.** Se pronostica la semana completa con lo que se sabe el domingo anterior: todas las variables miran al menos 7 días atrás. Un test lo verifica.
-- **Modelo.** `HistGradientBoostingRegressor` de scikit-learn con pérdida por cuantiles (P50 y P80). Usa variables de calendario (hora, día, semana del año, mes, cercanía a Navidad y a feriados) y rezagos de 1 a 4 semanas. Los hiperparámetros no se ajustaron con las semanas de prueba.
+- **Modelo.** `HistGradientBoostingRegressor` de scikit-learn con pérdida por cuantiles (P50, P80 y P90), con el margen corregido por un ajuste conformal. Usa variables de calendario (hora, día, semana del año, mes, cercanía a Navidad y a feriados) y rezagos de 1 a 4 semanas. Los hiperparámetros no se ajustaron con las semanas de prueba.
 - **Elección automática.** Para cada sucursal se usa el método con menor error en el backtesting. Si el modelo no le gana a un baseline, se usa el baseline. Con poca historia se usa el promedio de 4 semanas.
 - **Dotación.** Hay dos métodos configurables:
   - `capacidad`: `personas = max(mínimo, ceil(demanda_P80 / capacidad))`;
@@ -209,5 +225,4 @@ La forma más simple es subir el archivo a la app, revisar cómo se leyó y desc
 
 - **Conectar con Relevo**, mi planificador de turnos (Django, React y OR-Tools), que leerá `dotacion_sugerida.csv` como dotación requerida por franja.
 - **Probarlo con datos de un comercio físico local**, con feriados de Uruguay y la capacidad por persona medida en la operación.
-- **Recalibrar el P80** con los residuos recientes, porque hoy cubre un poco menos de lo que promete.
 - Sumar variables externas, como el clima o las promociones, si el comercio las registra.
