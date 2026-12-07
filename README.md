@@ -6,6 +6,14 @@ Este proyecto pronostica la demanda por hora de un comercio para la semana sigui
 
 ![Mapa de calor de la demanda](reports/figures/01_mapa_calor.png)
 
+### Probarlo en línea
+
+La app web permite usar las dos demos o **subir el CSV de ventas de un comercio**, ajustar la capacidad por persona, el método de dotación (capacidad o Erlang C) y el margen (P50 o P80), y descargar el CSV y el Excel resultantes. Para correrla localmente:
+
+```bash
+streamlit run app.py
+```
+
 ---
 
 ## Resultados
@@ -118,8 +126,10 @@ Requiere Python 3.11 o superior (probado con 3.14).
 ```bash
 python -m venv .venv
 .venv\Scripts\activate          # en Linux o macOS: source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # app, notebooks y tests
 ```
+
+(`requirements.txt` instala solo lo que necesita la app web.)
 
 Todo el proceso (descarga, backtesting, entrenamiento, pronóstico, CSV, Excel y gráficos) se ejecuta con un solo comando:
 
@@ -158,7 +168,9 @@ Los datos se descargan solos en `data/raw/` y no se suben al repositorio. Las se
 ## Estructura
 
 ```
+├── app.py                   # app web (Streamlit)
 ├── configs/                 # un YAML por comercio
+├── datos_demo/              # demos ya agregadas por hora y un CSV de ejemplo
 ├── src/forecast_demanda/
 │   ├── adaptadores/         # uci.py, csv_generico.py
 │   ├── esquema.py           # formato estándar de entrada

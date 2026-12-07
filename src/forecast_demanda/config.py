@@ -90,6 +90,15 @@ def cargar_config(ruta: str | Path) -> dict:
     return config
 
 
+def config_desde_dict(propia: dict, raiz: str | Path = ".", id_config: str = "app") -> dict:
+    """Arma una configuración completa a partir de un diccionario (por ejemplo, desde la app web)."""
+    config = _combinar(DEFAULTS, propia)
+    config["raiz"] = str(Path(raiz).resolve())
+    config["id"] = id_config
+    validar_config(config)
+    return config
+
+
 def validar_config(config: dict) -> None:
     """Revisa los valores que, si están mal, darían errores confusos después."""
     if config["demanda"]["variable"] not in ("tickets", "unidades"):

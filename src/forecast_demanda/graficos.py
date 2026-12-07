@@ -186,7 +186,7 @@ def real_vs_pronostico(semana: pd.DataFrame, titulo: str = "", ruta=None, nombre
     return fig
 
 
-def dotacion_dia(dia: pd.DataFrame, titulo: str = "", ruta=None, nombre: str = "pedidos"):
+def dotacion_dia(dia: pd.DataFrame, titulo: str = "", ruta=None, nombre: str = "pedidos", cuantil: str = "P80"):
     """Pronóstico por hora y personas sugeridas para un día, en dos paneles.
 
     `dia` tiene las columnas hora, demanda_p50, demanda_p80 y personas_sugeridas.
@@ -201,7 +201,7 @@ def dotacion_dia(dia: pd.DataFrame, titulo: str = "", ruta=None, nombre: str = "
     arriba.bar(horas + ancho / 2 + 0.01, dia["demanda_p80"], width=ancho, color=AZUL_CLARO, label="P80")
     arriba.set_ylabel(f"{nombre.capitalize()} por hora")
     arriba.set_title(titulo or "De la demanda a las personas", pad=28)
-    _subtitulo(arriba, f"Arriba: {nombre} esperados. Abajo: personas sugeridas, calculadas con el P80")
+    _subtitulo(arriba, f"Arriba: {nombre} esperados. Abajo: personas sugeridas, calculadas con el {cuantil}")
     arriba.legend(loc="upper right", ncol=2)
     arriba.grid(axis="x", visible=False)
     arriba.tick_params(axis="x", length=0)

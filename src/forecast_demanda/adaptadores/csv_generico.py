@@ -62,7 +62,17 @@ def convertir(crudo: pd.DataFrame, columnas: dict, formato_fecha: str | None = N
         texto = crudo[columnas["fecha"]].astype(str) + " " + crudo[columnas["hora"]].astype(str)
     else:
         raise ValueError("Indique 'fecha_hora', o bien 'fecha' y 'hora', en fuente.columnas.")
-    datos["fecha_hora"] = pd.to_datetime(texto, format=formato_fecha)
+    if formato_fecha:
+        datos["fecha_hora"] = pd.to_datetime(texto, format=formato_fecha)
+    else:
+        # Sin formato explícito se asume día antes que mes (01/02/2024 es el
+        # 1 de febrero), como se escribe en Uruguay y casi toda Latinoamérica.
+        # Las fechas ISO (2024-02-01) se leen bien igual.
+        es_iso = texto.str.strip().str.match(r"^\d{4}-")
+        fechas = pd.Series(pd.NaT, index=texto.index, dtype="datetime64[ns]")
+        fechas[es_iso] = pd.to_datetime(texto[es_iso], format="ISO8601")
+        fechas[~es_iso] = pd.to_datetime(texto[~es_iso], dayfirst=True, format="mixed")
+        datos["fecha_hora"] = fechas
     datos["ticket_id"] = crudo[columnas["ticket_id"]]
 
     if "unidades" in columnas:

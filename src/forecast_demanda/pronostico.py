@@ -34,6 +34,20 @@ def entrenar(config: dict) -> dict:
     Devuelve el artefacto guardado (métodos, horarios, métricas y backtest).
     """
     serie, horarios = preparar_serie(config)
+    artefacto = entrenar_serie(serie, horarios, config)
+    backtest = artefacto.pop("backtest")
+    ruta = _ruta_modelo(config)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(artefacto, ruta)
+    artefacto["backtest"] = backtest
+    return artefacto
+
+
+def entrenar_serie(serie: pd.DataFrame, horarios: dict, config: dict) -> dict:
+    """Igual que `entrenar`, pero a partir de una serie ya armada y sin guardar.
+
+    Lo usa la app web, que recibe los datos en memoria.
+    """
     tabla = features.agregar_features(serie, config["demanda"]["variable"])
     config_modelo = config["modelo"]
 
@@ -41,6 +55,10 @@ def entrenar(config: dict) -> dict:
     for sucursal, del_local in tabla.groupby("sucursal"):
         modelables = del_local[features.filas_modelables(del_local)]
         semanas_historia = modelables["semana"].nunique()
+        if modelables.empty:
+            raise ValueError(
+                f"La sucursal {sucursal} tiene muy poca historia: hacen falta al menos 6 semanas de ventas."
+            )
 
         if semanas_historia < config_modelo["semanas_historia_minima"] + config_modelo["semanas_prueba"]:
             # Poca historia para evaluar y entrenar un modelo: se usa el
@@ -58,19 +76,15 @@ def entrenar(config: dict) -> dict:
         metodo = crear_metodo(elegido, config_modelo["cuantiles"], config_modelo["semilla"])
         metodos[sucursal] = metodo.fit(modelables)
 
-    artefacto = {
-        "config_id": config["id"],
+    return {
+        "config_id": config.get("id", ""),
         "entrenado_el": datetime.now().isoformat(timespec="seconds"),
         "ultima_fecha_datos": serie["fecha_hora"].max(),
         "metodos": metodos,
         "horarios": horarios,
         "metricas": metricas,
+        "backtest": pd.concat(backtests, ignore_index=True) if backtests else None,
     }
-    ruta = _ruta_modelo(config)
-    ruta.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(artefacto, ruta)
-    artefacto["backtest"] = pd.concat(backtests, ignore_index=True) if backtests else None
-    return artefacto
 
 
 def semana_por_defecto(serie: pd.DataFrame) -> pd.Timestamp:
@@ -103,6 +117,13 @@ def pronosticar(config: dict, semana: str | pd.Timestamp | None = None) -> pd.Da
     """
     artefacto = joblib.load(_ruta_modelo(config))
     serie, _ = preparar_serie(config)
+    return pronosticar_serie(artefacto, serie, config, semana)
+
+
+def pronosticar_serie(
+    artefacto: dict, serie: pd.DataFrame, config: dict, semana: str | pd.Timestamp | None = None
+) -> pd.DataFrame:
+    """Igual que `pronosticar`, con el artefacto y la serie ya en memoria."""
     semana = semana_por_defecto(serie) if semana is None else pd.Timestamp(semana)
     if semana.day_of_week != 0:
         raise ValueError(f"La semana debe empezar un lunes; {semana:%Y-%m-%d} no lo es.")

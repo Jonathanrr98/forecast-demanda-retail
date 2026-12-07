@@ -1,0 +1,3 @@
+# Desarrollo completo: app, notebooks y tests.
+#   pip install -r requirements-dev.txt
+-e .[app,dev]

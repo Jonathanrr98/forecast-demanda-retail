@@ -140,3 +140,11 @@ def test_feriados_regionales_de_escocia():
     escocia = calendario.feriados("GB", [2016], subdivision="SCT")
     assert pd.Timestamp("2016-11-30") in escocia  # San Andrés
     assert pd.Timestamp("2016-11-30") not in calendario.feriados("GB", [2016])
+
+
+def test_csv_generico_asume_dia_antes_que_mes_y_lee_iso():
+    crudo = pd.DataFrame(
+        {"cuando": ["01/02/2024 09:15", "2024-02-01 10:30"], "ticket": [1, 2]}
+    )
+    df = csv_generico.convertir(crudo, {"fecha_hora": "cuando", "ticket_id": "ticket"})
+    assert list(df["fecha_hora"]) == [pd.Timestamp("2024-02-01 09:15"), pd.Timestamp("2024-02-01 10:30")]
