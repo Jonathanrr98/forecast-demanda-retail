@@ -1,3 +1,187 @@
 # forecast-demanda-retail
 
-Pronóstico de demanda por hora y dotación sugerida por turno. (En construcción.)
+**Saber cuántos clientes van a llegar en cada hora, para armar turnos que no queden cortos ni sobrados.**
+
+Este proyecto pronostica la demanda por hora de un comercio para la semana siguiente y la traduce en **cuántas personas hacen falta en cada franja horaria**. La salida es un CSV simple, pensado para alimentar un planificador de turnos.
+
+![Mapa de calor de la demanda](reports/figures/01_mapa_calor.png)
+
+---
+
+## Resultados
+
+Backtesting con origen móvil: en cada una de las últimas 10 semanas completas se entrenó solo con el pasado y se pronosticó la semana entera, hora por hora, como si fuera el domingo anterior. Métricas sobre 590 horas abiertas.
+
+| método | MAE (pedidos/hora) | WAPE | cobertura del P80 |
+|---|---:|---:|---:|
+| Naive estacional (misma hora, semana anterior) | 3,45 | 37,0 % | 79,8 % |
+| Promedio de las últimas 4 semanas | 3,08 | 33,0 % | 74,2 % |
+| **Gradient boosting por cuantiles** | **2,77** | **29,7 %** | 75,3 % |
+
+- El modelo reduce el error un **9,8 %** frente al mejor baseline y le gana en **9 de las 10 semanas**. La ventaja es clara en el pico de noviembre (26,3 % contra 30,8 % de WAPE) y chica en temporada normal (34,2 % contra 35,9 %).
+- Con unos 9 pedidos por hora, buena parte del error que queda es azar: si las llegadas fueran Poisson, incluso un pronóstico perfecto del promedio tendría un MAE cercano a 2,3.
+- El P80 cubre el 75 % de las horas, **algo menos del 80 % que promete**: el modelo es levemente optimista.
+
+![Demanda real frente al pronóstico](reports/figures/02_real_vs_pronostico.png)
+
+*Se muestra la semana con el error mediano, no la mejor.*
+
+### El costo de equivocarse
+
+Sobre las mismas 10 semanas, se comparó la dotación de cada plan con la que realmente hacía falta, con un supuesto de 6 pedidos por persona y por hora:
+
+| plan | horas-persona | horas con dotación insuficiente |
+|---|---:|---:|
+| Fijo: 2 personas siempre | 1.180 | 27,8 % |
+| Fijo: 3 personas siempre | 1.770 | 4,7 % |
+| Pronóstico P50 | 1.181 | 19,3 % |
+| **Pronóstico P80** | **1.448** | **7,6 %** |
+
+- Con las **mismas horas-persona** que una dotación fija de 2, repartirlas según el pronóstico baja las horas cortas de 27,8 % a 19,3 %.
+- Planificar con el **P80** en lugar del P50 baja las horas cortas de 19,3 % a 7,6 %, a cambio de un 23 % más de horas-persona.
+- El plan P80 usa un **18 % menos de horas-persona** que poner 3 personas siempre.
+
+![De la demanda a las personas](reports/figures/03_dotacion_dia.png)
+
+### Validación con un comercio físico
+
+Para comprobar que el sistema no quedó hecho a medida de un solo conjunto de datos, se lo probó con una **panadería de Edimburgo** con atención en mostrador (ver [notebook 04](notebooks/04_validacion_panaderia.ipynb)). Se cargó solo con un archivo de configuración, sin código específico para esa fuente.
+
+- El patrón es muy distinto: en la panadería el día más fuerte es el **sábado**, cuando la tienda online casi no vende. El horario de cada día se detectó solo.
+- Con apenas 23 semanas de historia, el modelo le gana al mejor baseline **por poco**: 35,4 % contra 37,4 % de WAPE, y gana en 6 de 8 semanas. Sin un año completo de datos no puede aprender la estacionalidad anual.
+- Con dotación por Erlang C, el plan P80 deja cortas el 4,7 % de las horas y usa un 21 % menos de horas-persona que poner siempre 2 personas.
+
+---
+
+## Datos y limitaciones
+
+**Demo principal: [Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii)** (UCI Machine Learning Repository, CC BY 4.0). Transacciones de una tienda online del Reino Unido entre diciembre de 2009 y diciembre de 2011.
+
+- La demanda se mide como **pedidos (facturas) únicos por hora**, como aproximación a "clientes que atender". También se guardan las unidades por hora.
+- Particularidades resueltas:
+  - **las dos hojas del Excel se superponen** del 1 al 9 de diciembre de 2010 (22.523 filas repetidas);
+  - cancelaciones, cantidades no positivas y precios no positivos;
+  - **sábados sin atención**: hubo ventas un solo sábado en dos años;
+  - **los jueves se atiende hasta las 20**;
+  - cierre de fin de año y feriados bancarios.
+- **Limitación importante:** es una mayorista online, con unas 280 unidades por pedido. La traducción a personas es **ilustrativa**: la capacidad por persona es un supuesto, no una medición.
+
+**Validación: [The Bread Basket](https://www.openml.org/d/43422)** (OpenML 43422, CC0). Tickets de una panadería de Edimburgo entre octubre de 2016 y abril de 2017.
+
+---
+
+## Cómo funciona
+
+```
+transacciones ─► adaptador ─► formato estándar ─► serie por hora ─► variables ─► modelo ─► P50 / P80 ─► personas ─► CSV + Excel
+ (cualquier fuente)            fecha_hora,        con horario y      calendario    elegido por
+                               ticket_id, ...     días cerrados      y rezagos     backtesting
+```
+
+- **Adaptadores.** Cada fuente se convierte a un formato estándar con las columnas `fecha_hora`, `ticket_id`, y opcionalmente `unidades` y `sucursal`. Hay un adaptador para UCI y uno **genérico para CSV o Parquet**, que se configura con un mapeo de columnas. Este último es el que usaría la exportación de la caja de un comercio real.
+- **Horario y cierres.** El horario de cada día de la semana se detecta desde los datos, o se fija en la configuración. Los días sin ventas se marcan como cerrados y no se modelan, para no enseñarle al modelo una "demanda 0" que en realidad fue un cierre.
+- **Sin fugas de información.** Se pronostica la semana completa con lo que se sabe el domingo anterior: todas las variables miran al menos 7 días atrás. Un test lo verifica.
+- **Modelo.** `HistGradientBoostingRegressor` de scikit-learn con pérdida por cuantiles (P50 y P80). Usa variables de calendario (hora, día, semana del año, mes, cercanía a Navidad y a feriados) y rezagos de 1 a 4 semanas. Los hiperparámetros no se ajustaron con las semanas de prueba.
+- **Elección automática.** Para cada sucursal se usa el método con menor error en el backtesting. Si el modelo no le gana a un baseline, se usa el baseline. Con poca historia se usa el promedio de 4 semanas.
+- **Dotación.** Hay dos métodos configurables:
+  - `capacidad`: `personas = max(mínimo, ceil(demanda_P80 / capacidad))`;
+  - `erlang_c`: la menor cantidad de personas con la que, por ejemplo, el 80 % de los clientes espera menos de 3 minutos.
+
+### Salida para el planificador de turnos
+
+`outputs/dotacion_sugerida.csv`, una fila por franja horaria abierta:
+
+| columna | tipo | descripción |
+|---|---|---|
+| `sucursal` | texto | nombre de la sucursal |
+| `fecha` | AAAA-MM-DD | día |
+| `hora` | entero 0-23 | inicio de la franja de una hora |
+| `demanda_p50` | decimal | demanda esperada (mediana) |
+| `demanda_p80` | decimal | demanda con margen (percentil 80) |
+| `personas_sugeridas` | entero | personas para esa franja |
+| `metodo` | texto | método de pronóstico usado |
+
+```
+sucursal,fecha,hora,demanda_p50,demanda_p80,personas_sugeridas,metodo
+principal,2011-12-05,8,5.6,7.3,2,gradient_boosting
+principal,2011-12-05,9,7.6,9.4,2,gradient_boosting
+```
+
+También se genera `outputs/dotacion_semanal.xlsx`, con un resumen por día y una hoja por día con el detalle por hora, para quien arma los turnos.
+
+---
+
+## Cómo reproducirlo
+
+Requiere Python 3.11 o superior (probado con 3.14).
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate          # en Linux o macOS: source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Todo el proceso (descarga, backtesting, entrenamiento, pronóstico, CSV, Excel y gráficos) se ejecuta con un solo comando:
+
+```bash
+python -m forecast_demanda.pipeline --config configs/demo_uci.yaml
+python -m forecast_demanda.pipeline --config configs/panaderia_edimburgo.yaml
+```
+
+Uso semanal, con el comando instalado:
+
+```bash
+forecast-demanda entrenar    --config configs/demo_uci.yaml
+forecast-demanda pronosticar --config configs/demo_uci.yaml --semana 2011-11-28
+```
+
+Tests:
+
+```bash
+pytest
+```
+
+Los datos se descargan solos en `data/raw/` y no se suben al repositorio. Las semillas son fijas: los resultados y los gráficos se reproducen exactamente.
+
+### Adaptarlo a otro comercio
+
+1. Exportar las ventas a un CSV con, al menos, la fecha y hora y el número de ticket.
+2. Copiar `configs/panaderia_edimburgo.yaml` y ajustar:
+   - el mapeo de columnas;
+   - el país de los feriados, por ejemplo `UY`;
+   - si el comercio abre en feriados;
+   - la capacidad por persona y el método de dotación.
+3. Ejecutar `python -m forecast_demanda.pipeline --config configs/mi_comercio.yaml`.
+
+---
+
+## Estructura
+
+```
+├── configs/                 # un YAML por comercio
+├── src/forecast_demanda/
+│   ├── adaptadores/         # uci.py, csv_generico.py
+│   ├── esquema.py           # formato estándar de entrada
+│   ├── calendario.py        # horario, feriados, días cerrados
+│   ├── datos.py             # serie por hora
+│   ├── features.py          # calendario y rezagos
+│   ├── modelos.py           # baselines y gradient boosting por cuantiles
+│   ├── evaluacion.py        # backtesting y métricas
+│   ├── dotacion.py          # capacidad, Erlang C, costo de equivocarse
+│   ├── pronostico.py        # entrenar y pronosticar
+│   ├── reportes.py          # CSV y Excel
+│   ├── graficos.py
+│   ├── pipeline.py          # todo con un comando
+│   └── cli.py
+├── notebooks/               # 01 exploración, 02 modelos, 03 dotación, 04 validación
+├── outputs/                 # CSV, Excel y métricas
+├── reports/figures/
+└── tests/
+```
+
+## Próximos pasos
+
+- **Conectar con Relevo**, mi planificador de turnos (Django, React y OR-Tools), que leerá `dotacion_sugerida.csv` como dotación requerida por franja.
+- **Probarlo con datos de un comercio físico local**, con feriados de Uruguay y la capacidad por persona medida en la operación.
+- **Recalibrar el P80** con los residuos recientes, porque hoy cubre un poco menos de lo que promete.
+- Sumar variables externas, como el clima o las promociones, si el comercio las registra.

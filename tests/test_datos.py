@@ -123,3 +123,20 @@ def test_horario_desde_config():
     horario = calendario.horario_desde_config({"Lunes": [8, 11]})
     assert horario[0] == [8, 9, 10]
     assert horario[6] == []
+
+
+def test_feriados_cierran_solo_si_la_configuracion_lo_indica():
+    grilla = pd.DataFrame({"fecha_hora": pd.date_range("2011-12-26 09:00", periods=2, freq="D")})
+    horario = {dia: [9] for dia in range(7)}
+    feriado = {pd.Timestamp("2011-12-26")}
+    cierra = calendario.marcar_calendario(grilla, horario, feriado, cierra_en_feriados=True)
+    abre = calendario.marcar_calendario(grilla, horario, feriado, cierra_en_feriados=False)
+    assert list(cierra["cerrado"]) == [True, False]
+    assert list(abre["cerrado"]) == [False, False]
+    assert list(abre["feriado"]) == [True, False]
+
+
+def test_feriados_regionales_de_escocia():
+    escocia = calendario.feriados("GB", [2016], subdivision="SCT")
+    assert pd.Timestamp("2016-11-30") in escocia  # San Andrés
+    assert pd.Timestamp("2016-11-30") not in calendario.feriados("GB", [2016])
