@@ -8,6 +8,8 @@ Este proyecto pronostica la demanda por hora de un comercio para la semana sigui
 
 ### Probarlo en línea
 
+**👉 [pronostico-demanda-dotacion.streamlit.app](https://pronostico-demanda-dotacion.streamlit.app)**
+
 La app web permite usar las dos demos o **subir el CSV de ventas de un comercio**, ajustar la capacidad por persona, el método de dotación (capacidad o Erlang C) y el margen (P50 o P80), y descargar el CSV y el Excel resultantes. Para correrla localmente:
 
 ```bash
