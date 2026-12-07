@@ -29,10 +29,14 @@ def cobertura(real: pd.Series, cuantil_superior: pd.Series) -> float:
 
 
 def semanas_prueba(datos: pd.DataFrame, cantidad: int) -> list[pd.Timestamp]:
-    """Los lunes de las últimas `cantidad` semanas completas de la serie."""
-    ultima_hora = datos["fecha_hora"].max()
+    """Los lunes de las últimas `cantidad` semanas completas de la serie.
+
+    Una semana está completa si los datos llegan hasta su domingo (la serie
+    termina en la última hora con ventas, que puede ser antes de las 23).
+    """
+    ultimo_dia = datos["fecha_hora"].max().normalize()
     semanas = sorted(datos["semana"].unique())
-    completas = [s for s in semanas if s + pd.Timedelta(days=7) - pd.Timedelta(hours=1) <= ultima_hora]
+    completas = [s for s in semanas if s + pd.Timedelta(days=6) <= ultimo_dia]
     return [pd.Timestamp(s) for s in completas[-cantidad:]]
 
 

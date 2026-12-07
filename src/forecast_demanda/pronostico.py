@@ -85,8 +85,12 @@ def _grilla_futura(sucursal: str, semana: pd.Timestamp, horario: dict, config: d
     grilla = pd.DataFrame({"fecha_hora": pd.date_range(semana, periods=features.HORAS_SEMANA, freq="h")})
     grilla["sucursal"] = sucursal
     cal = config["calendario"]
-    fechas_feriado = calendario.feriados(cal.get("pais_feriados"), [semana.year, semana.year + 1])
-    grilla = calendario.marcar_calendario(grilla, horario, fechas_feriado, cal.get("dias_cerrados"))
+    fechas_feriado = calendario.feriados(
+        cal.get("pais_feriados"), [semana.year, semana.year + 1], cal.get("subdivision_feriados")
+    )
+    grilla = calendario.marcar_calendario(
+        grilla, horario, fechas_feriado, cal.get("dias_cerrados"), cal.get("cierra_en_feriados", True)
+    )
     grilla["abierto"] = grilla["en_horario"] & ~grilla["cerrado"]
     return grilla
 

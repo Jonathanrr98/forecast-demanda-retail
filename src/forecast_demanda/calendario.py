@@ -51,11 +51,16 @@ def horario_desde_config(horario_config: dict) -> dict[int, list[int]]:
     return horario
 
 
-def feriados(pais: str | None, anios: list[int]) -> set[pd.Timestamp]:
-    """Feriados nacionales del país indicado (código ISO, por ejemplo GB o UY)."""
+def feriados(pais: str | None, anios: list[int], subdivision: str | None = None) -> set[pd.Timestamp]:
+    """Feriados del país indicado (código ISO, por ejemplo GB o UY).
+
+    `subdivision` agrega los feriados regionales (por ejemplo SCT para Escocia).
+    """
     if not pais:
         return set()
-    return {pd.Timestamp(fecha) for fecha in holidays.country_holidays(pais, years=anios)}
+    return {
+        pd.Timestamp(fecha) for fecha in holidays.country_holidays(pais, subdiv=subdivision, years=anios)
+    }
 
 
 def marcar_calendario(
@@ -63,12 +68,14 @@ def marcar_calendario(
     horario: dict[int, list[int]],
     fechas_feriado: set[pd.Timestamp],
     dias_cerrados: list[str] | None = None,
+    cierra_en_feriados: bool = True,
 ) -> pd.DataFrame:
     """Agrega columnas de calendario a una grilla con una fila por hora.
 
     - en_horario: la hora está dentro del horario habitual de ese día.
-    - feriado: el día es feriado nacional.
-    - cerrado: feriado o día cerrado indicado en la configuración.
+    - feriado: el día es feriado.
+    - cerrado: día cerrado indicado en la configuración, o feriado si el
+      comercio no abre en feriados (`cierra_en_feriados`).
     """
     datos = grilla.copy()
     fecha = datos["fecha_hora"].dt.normalize()
@@ -82,5 +89,7 @@ def marcar_calendario(
     ]
     datos["feriado"] = fecha.isin(fechas_feriado)
     cerrados = {pd.Timestamp(d) for d in (dias_cerrados or [])}
-    datos["cerrado"] = datos["feriado"] | fecha.isin(cerrados)
+    datos["cerrado"] = fecha.isin(cerrados)
+    if cierra_en_feriados:
+        datos["cerrado"] = datos["cerrado"] | datos["feriado"]
     return datos

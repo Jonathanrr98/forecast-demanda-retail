@@ -28,10 +28,15 @@ DEFAULTS = {
         # menos esta proporción de las semanas.
         "umbral_dia_abierto": 0.5,
         "pais_feriados": None,
+        "subdivision_feriados": None,  # por ejemplo "SCT" (Escocia)
+        # Si es False, los feriados se tratan como días normales; los cierres
+        # reales se detectan igual porque esos días no hay ventas.
+        "cierra_en_feriados": True,
         "dias_cerrados": [],  # fechas puntuales "AAAA-MM-DD"
     },
     "demanda": {
         "variable": "tickets",  # "tickets" (pedidos únicos) o "unidades"
+        "nombre": "pedidos",  # cómo se llama la demanda en gráficos: pedidos, clientes...
     },
     "modelo": {
         "semanas_prueba": 10,

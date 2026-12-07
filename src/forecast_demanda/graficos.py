@@ -88,7 +88,7 @@ def tabla_mapa_calor(serie: pd.DataFrame, variable: str = "tickets") -> pd.DataF
     return tabla.reindex(range(7))
 
 
-def mapa_calor(serie: pd.DataFrame, variable: str = "tickets", titulo: str = "", ruta=None):
+def mapa_calor(serie: pd.DataFrame, variable: str = "tickets", titulo: str = "", ruta=None, nombre: str = "pedidos"):
     """Mapa de calor día de la semana × hora con la demanda promedio."""
     aplicar_estilo()
     tabla = tabla_mapa_calor(serie, variable)
@@ -116,17 +116,17 @@ def mapa_calor(serie: pd.DataFrame, variable: str = "tickets", titulo: str = "",
     ax.set_yticks(range(7), NOMBRES_DIA)
     ax.tick_params(length=0)
     ax.set_xlabel("Hora de inicio de la franja")
-    ax.set_title(titulo or "¿Cuándo llegan los pedidos?", pad=28)
-    _subtitulo(ax, "Pedidos promedio por hora · las celdas grises son horas sin atención")
+    ax.set_title(titulo or f"¿Cuándo llegan los {nombre}?", pad=28)
+    _subtitulo(ax, f"{nombre.capitalize()} promedio por hora · las celdas grises son horas sin atención")
     barra = fig.colorbar(imagen, ax=ax, fraction=0.025, pad=0.02)
     barra.outline.set_visible(False)
     barra.ax.tick_params(color=EJE, labelcolor=TINTA_SECUNDARIA)
-    barra.set_label("Pedidos por hora", color=TINTA_SECUNDARIA)
+    barra.set_label(f"{nombre.capitalize()} por hora", color=TINTA_SECUNDARIA)
     _guardar(fig, ruta)
     return fig
 
 
-def demanda_semanal(serie: pd.DataFrame, variable: str = "tickets", ruta=None):
+def demanda_semanal(serie: pd.DataFrame, variable: str = "tickets", ruta=None, nombre: str = "pedidos"):
     """Demanda total por semana: muestra la estacionalidad anual."""
     aplicar_estilo()
     semanal = (
@@ -134,20 +134,20 @@ def demanda_semanal(serie: pd.DataFrame, variable: str = "tickets", ruta=None):
     )
     # La última semana puede estar incompleta (los datos se cortan a mitad de
     # semana): mostrarla parecería una caída de demanda que no ocurrió.
-    if serie["fecha_hora"].max() < semanal.index[-1] + pd.Timedelta(days=7) - pd.Timedelta(hours=1):
+    if serie["fecha_hora"].max().normalize() < semanal.index[-1] + pd.Timedelta(days=6):
         semanal = semanal.iloc[:-1]
     fig, ax = plt.subplots(figsize=(11, 4))
     ax.plot(semanal.index, semanal.values, color=AZUL, linewidth=2)
     ax.set_ylim(bottom=0)
     _fechas_en_espanol(ax, semanal.index)
-    ax.set_ylabel("Pedidos por semana")
+    ax.set_ylabel(f"{nombre.capitalize()} por semana")
     ax.set_title("Demanda semanal", pad=28)
     _subtitulo(ax, "Las caídas a fin de año son el cierre por Navidad; los picos, la temporada previa")
     _guardar(fig, ruta)
     return fig
 
 
-def real_vs_pronostico(semana: pd.DataFrame, titulo: str = "", ruta=None):
+def real_vs_pronostico(semana: pd.DataFrame, titulo: str = "", ruta=None, nombre: str = "pedidos"):
     """Demanda real y pronóstico de una semana, con la banda P50–P80.
 
     `semana` tiene una fila por hora abierta, con las columnas fecha_hora,
@@ -178,7 +178,7 @@ def real_vs_pronostico(semana: pd.DataFrame, titulo: str = "", ruta=None):
     ax.grid(axis="x", visible=False)
     ax.set_xlim(-0.8, len(semana) - 0.2)
     ax.set_ylim(bottom=0)
-    ax.set_ylabel("Pedidos por hora")
+    ax.set_ylabel(f"{nombre.capitalize()} por hora")
     ax.set_title(titulo or "Demanda real frente al pronóstico", pad=28)
     _subtitulo(ax, "Pronóstico hecho el domingo anterior, para toda la semana hora por hora")
     ax.legend(loc="upper left", ncol=3, bbox_to_anchor=(0, -0.08))
@@ -186,7 +186,7 @@ def real_vs_pronostico(semana: pd.DataFrame, titulo: str = "", ruta=None):
     return fig
 
 
-def dotacion_dia(dia: pd.DataFrame, titulo: str = "", ruta=None):
+def dotacion_dia(dia: pd.DataFrame, titulo: str = "", ruta=None, nombre: str = "pedidos"):
     """Pronóstico por hora y personas sugeridas para un día, en dos paneles.
 
     `dia` tiene las columnas hora, demanda_p50, demanda_p80 y personas_sugeridas.
@@ -199,9 +199,9 @@ def dotacion_dia(dia: pd.DataFrame, titulo: str = "", ruta=None):
     ancho = 0.38
     arriba.bar(horas - ancho / 2 - 0.01, dia["demanda_p50"], width=ancho, color=AZUL, label="P50")
     arriba.bar(horas + ancho / 2 + 0.01, dia["demanda_p80"], width=ancho, color=AZUL_CLARO, label="P80")
-    arriba.set_ylabel("Pedidos por hora")
+    arriba.set_ylabel(f"{nombre.capitalize()} por hora")
     arriba.set_title(titulo or "De la demanda a las personas", pad=28)
-    _subtitulo(arriba, "Arriba: pedidos esperados. Abajo: personas sugeridas, calculadas con el P80")
+    _subtitulo(arriba, f"Arriba: {nombre} esperados. Abajo: personas sugeridas, calculadas con el P80")
     arriba.legend(loc="upper right", ncol=2)
     arriba.grid(axis="x", visible=False)
     arriba.tick_params(axis="x", length=0)

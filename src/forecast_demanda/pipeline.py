@@ -25,9 +25,10 @@ def dia_tipico(tabla: pd.DataFrame) -> pd.Timestamp:
 def generar_figuras(config: dict, serie: pd.DataFrame, backtest: pd.DataFrame | None, resultado: pd.DataFrame) -> None:
     figuras = ruta_proyecto(config, config["salidas"]["carpeta_figuras"])
     variable = config["demanda"]["variable"]
+    nombre = config["demanda"]["nombre"]
     principal = sorted(serie["sucursal"].unique())[0]
 
-    graficos.mapa_calor(serie[serie["sucursal"] == principal], variable, ruta=figuras / "01_mapa_calor.png")
+    graficos.mapa_calor(serie[serie["sucursal"] == principal], variable, ruta=figuras / "01_mapa_calor.png", nombre=nombre)
 
     if backtest is not None:
         del_local = backtest[backtest["sucursal"] == principal]
@@ -41,6 +42,7 @@ def generar_figuras(config: dict, serie: pd.DataFrame, backtest: pd.DataFrame | 
             grafico,
             titulo=f"Demanda real frente al pronóstico · semana del {semana:%d/%m} al {fin:%d/%m/%Y}",
             ruta=figuras / "02_real_vs_pronostico.png",
+            nombre=nombre,
         )
 
     tabla = reportes.tabla_dotacion(resultado)
@@ -51,6 +53,7 @@ def generar_figuras(config: dict, serie: pd.DataFrame, backtest: pd.DataFrame | 
         del_dia,
         titulo=f"De la demanda a las personas · {graficos.NOMBRES_DIA[dia.day_of_week]} {dia:%d/%m/%Y}",
         ruta=figuras / "03_dotacion_dia.png",
+        nombre=nombre,
     )
 
 
@@ -62,6 +65,7 @@ def ejecutar(ruta_config: str, semana: str | None = None) -> dict:
     print("1/3 Backtesting y entrenamiento")
     artefacto = pronostico.entrenar(config)
     salidas = ruta_proyecto(config, config["salidas"]["carpeta_salidas"])
+    salidas.mkdir(parents=True, exist_ok=True)
     for sucursal, metricas in artefacto["metricas"].items():
         metricas.round(4).to_csv(salidas / f"metricas_backtest_{sucursal}.csv")
 

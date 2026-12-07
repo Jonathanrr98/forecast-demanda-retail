@@ -1,5 +1,7 @@
 """Adaptador genérico para un CSV de ventas, por ejemplo la exportación de una caja.
 
+También lee archivos Parquet (según la extensión de `ruta`).
+
 Se configura en el YAML, sin tocar código:
 
     fuente:
@@ -15,23 +17,40 @@ Se configura en el YAML, sin tocar código:
 
 Si la fecha y la hora vienen en columnas separadas, se indican `fecha` y
 `hora` en lugar de `fecha_hora`.
+
+Opcionales:
+    url: https://...          # se descarga a `ruta` si el archivo no existe
+    formato_fecha: "%d-%m-%Y %H:%M"
+    excluir:                  # filas que no son ventas, por columna del archivo
+      Item: [Adjustment]
 """
 
+import urllib.request
 from pathlib import Path
 
 import pandas as pd
 
 
 def cargar(fuente: dict, carpeta_cache: Path | None = None) -> pd.DataFrame:
-    """Lee el CSV y renombra las columnas al formato estándar."""
-    columnas = fuente["columnas"]
-    crudo = pd.read_csv(
-        fuente["ruta"],
-        sep=fuente.get("separador", ","),
-        decimal=fuente.get("decimal", "."),
-        encoding=fuente.get("codificacion", "utf-8"),
-    )
-    return convertir(crudo, columnas, fuente.get("formato_fecha"))
+    """Lee el archivo y renombra las columnas al formato estándar."""
+    ruta = Path(fuente["ruta"])
+    if not ruta.exists() and fuente.get("url"):
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        print(f"Descargando {fuente['url']} ...")
+        urllib.request.urlretrieve(fuente["url"], ruta)
+
+    if ruta.suffix == ".parquet" or ruta.suffix == ".pq":
+        crudo = pd.read_parquet(ruta)
+    else:
+        crudo = pd.read_csv(
+            ruta,
+            sep=fuente.get("separador", ","),
+            decimal=fuente.get("decimal", "."),
+            encoding=fuente.get("codificacion", "utf-8"),
+        )
+    for columna, valores in (fuente.get("excluir") or {}).items():
+        crudo = crudo[~crudo[columna].isin(valores)]
+    return convertir(crudo, fuente["columnas"], fuente.get("formato_fecha"))
 
 
 def convertir(crudo: pd.DataFrame, columnas: dict, formato_fecha: str | None = None) -> pd.DataFrame:

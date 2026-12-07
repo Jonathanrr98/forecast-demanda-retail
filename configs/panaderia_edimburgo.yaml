@@ -1,0 +1,46 @@
+# Validación con un comercio físico: "The Bread Basket", panadería de
+# Edimburgo (octubre 2016 a abril 2017). Datos públicos en OpenML (id 43422),
+# licencia CC0. Se carga con el adaptador genérico: no hubo que escribir
+# código específico para esta fuente, solo esta configuración.
+nombre: Panadería The Bread Basket (OpenML 43422)
+
+fuente:
+  adaptador: csv_generico
+  ruta: data/raw/bread_basket/bread_basket.pq
+  url: https://data.openml.org/datasets/0004/43422/dataset_43422.pq
+  formato_fecha: "%d-%m-%Y %H:%M"
+  columnas:
+    fecha_hora: date_time
+    ticket_id: Transaction
+  excluir:
+    Item: [Adjustment]
+
+calendario:
+  horario: auto
+  pais_feriados: GB
+  subdivision_feriados: SCT
+  # La panadería abre en varios feriados (por ejemplo San Andrés, 30/11).
+  cierra_en_feriados: false
+
+demanda:
+  variable: tickets
+  nombre: clientes  # en un mostrador, cada ticket es un cliente atendido
+
+modelo:
+  # Solo hay unas 23 semanas: se prueban 8 y se exige menos historia mínima.
+  semanas_prueba: 8
+  semanas_historia_minima: 6
+
+dotacion:
+  # En un mostrador los clientes esperan: se usa Erlang C.
+  metodo: erlang_c
+  cuantil: 0.8
+  dotacion_minima: 1
+  clientes_por_persona_hora: 20
+  minutos_atencion: 3
+  nivel_servicio: 0.8
+  espera_objetivo_min: 3
+
+salidas:
+  carpeta_salidas: outputs/panaderia_edimburgo
+  carpeta_figuras: reports/figures/panaderia_edimburgo

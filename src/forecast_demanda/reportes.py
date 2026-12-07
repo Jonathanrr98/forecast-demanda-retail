@@ -15,7 +15,7 @@ def tabla_dotacion(pronostico: pd.DataFrame) -> pd.DataFrame:
 
     - fecha: AAAA-MM-DD
     - hora: hora de inicio de la franja (0 a 23); la franja dura una hora.
-    - demanda_p50 / demanda_p80: pedidos esperados, con un decimal.
+    - demanda_p50 / demanda_p80: demanda esperada (tickets, pedidos o clientes), con un decimal.
     - personas_sugeridas: entero, calculado con el cuantil configurado.
     - metodo: método de pronóstico usado para esa sucursal.
     Solo se incluyen las horas en que el comercio atiende.
@@ -36,15 +36,15 @@ def escribir_csv(pronostico: pd.DataFrame, ruta: str | Path) -> Path:
 
 
 def resumen_por_dia(tabla: pd.DataFrame) -> pd.DataFrame:
-    """Totales por sucursal y día: horas abiertas, pedidos y horas-persona."""
+    """Totales por sucursal y día: horas abiertas, demanda y horas-persona."""
     resumen = (
         tabla.groupby(["sucursal", "fecha"])
         .agg(
             horas_abiertas=("hora", "size"),
             abre=("hora", "min"),
             cierra=("hora", "max"),
-            pedidos_p50=("demanda_p50", "sum"),
-            pedidos_p80=("demanda_p80", "sum"),
+            demanda_total_p50=("demanda_p50", "sum"),
+            demanda_total_p80=("demanda_p80", "sum"),
             horas_persona=("personas_sugeridas", "sum"),
             maximo_personas=("personas_sugeridas", "max"),
         )

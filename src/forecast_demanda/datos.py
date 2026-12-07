@@ -64,9 +64,15 @@ def construir_serie(agregado: pd.DataFrame, config_calendario: dict) -> tuple[pd
         grilla[["tickets", "unidades"]] = grilla[["tickets", "unidades"]].fillna(0)
 
         anios = list(range(inicio.year, fin.year + 2))
-        fechas_feriado = calendario.feriados(config_calendario.get("pais_feriados"), anios)
+        fechas_feriado = calendario.feriados(
+            config_calendario.get("pais_feriados"), anios, config_calendario.get("subdivision_feriados")
+        )
         grilla = calendario.marcar_calendario(
-            grilla, horario, fechas_feriado, config_calendario.get("dias_cerrados")
+            grilla,
+            horario,
+            fechas_feriado,
+            config_calendario.get("dias_cerrados"),
+            config_calendario.get("cierra_en_feriados", True),
         )
 
         ventas_dia = grilla[grilla["en_horario"]].groupby("fecha")["tickets"].sum()
