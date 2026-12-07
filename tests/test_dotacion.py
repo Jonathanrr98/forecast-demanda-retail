@@ -76,3 +76,16 @@ def test_contrato_del_csv(tmp_path):
     assert leido.loc[0, "fecha"] == "2011-12-05"
     assert leido.loc[1, "demanda_p50"] == 7.6
     assert leido["personas_sugeridas"].dtype.kind == "i"
+
+
+def test_dotacion_fija_equivalente_cubre_igual_o_mejor():
+    from forecast_demanda.dotacion import dotacion_fija_equivalente
+
+    config = {"metodo": "capacidad", "clientes_por_persona_hora": 5, "dotacion_minima": 1}
+    real = np.array([2, 4, 12, 18, 9, 3])  # necesarias: 1, 1, 3, 4, 2, 1
+    sugeridas = np.array([1, 1, 3, 3, 2, 1])  # queda corta 1 de 6 horas
+    resultado = dotacion_fija_equivalente(real, sugeridas, config)
+    # Con 3 fijas queda corta 1 hora (la de 18), igual que el plan.
+    assert resultado["personas_fijas"] == 3
+    assert resultado["fija"]["horas_persona_sugeridas"] == 18
+    assert resultado["plan"]["horas_persona_sugeridas"] == 11

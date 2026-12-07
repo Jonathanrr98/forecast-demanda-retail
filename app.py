@@ -2,8 +2,12 @@
 
     streamlit run app.py
 
-Permite usar las dos demos o subir el CSV de ventas de un comercio, ajustar
-los parámetros de dotación y descargar el CSV y el Excel resultantes.
+Permite usar las dos demos o subir las ventas de un comercio (CSV o Excel,
+una fila por venta o totales por hora), revisar cómo se leyeron, ajustar los
+parámetros de dotación y descargar el CSV y el Excel resultantes.
+
+Los archivos subidos se procesan en memoria y las cachés que los contienen
+vencen a la hora (TTL), para no retener datos de nadie más de lo necesario.
 """
 
 import io
@@ -26,7 +30,11 @@ DEMOS = {
     "Demo: tienda online (Reino Unido)": "demo_uci",
     "Demo: panadería (Edimburgo)": "panaderia_edimburgo",
 }
-OPCION_CSV = "Subir mis ventas (CSV)"
+OPCION_CSV = "Subir mis ventas (CSV o Excel)"
+POR_VENTA = "Una fila por venta o por ticket"
+POR_HORA = "Totales por hora"
+CADA_FILA = "(cada fila es una venta)"
+TTL = 3600  # segundos que se guardan en memoria los datos subidos
 NINGUNA = "(ninguna)"
 
 st.set_page_config(page_title="Pronóstico de demanda y dotación", page_icon="📊", layout="wide")
@@ -48,29 +56,80 @@ def agregado_demo(nombre: str) -> pd.DataFrame:
     return agregado
 
 
-@st.cache_data(show_spinner=False)
-def leer_csv_subido(contenido: bytes) -> pd.DataFrame:
-    # sep=None detecta el separador (coma, punto y coma, tabulación).
-    return pd.read_csv(io.BytesIO(contenido), sep=None, engine="python")
+@st.cache_data(show_spinner=False, ttl=TTL, max_entries=10)
+def leer_archivo(contenido: bytes, nombre: str) -> pd.DataFrame:
+    if nombre.lower().endswith(".xlsx"):
+        return pd.read_excel(io.BytesIO(contenido), sheet_name=0)
+    # sep=None detecta el separador (coma, punto y coma, tabulación). Muchas
+    # cajas exportan en Latin-1 en lugar de UTF-8.
+    try:
+        return pd.read_csv(io.BytesIO(contenido), sep=None, engine="python", encoding="utf-8")
+    except UnicodeDecodeError:
+        return pd.read_csv(io.BytesIO(contenido), sep=None, engine="python", encoding="latin-1")
 
 
-@st.cache_data(show_spinner=False)
-def agregado_desde_csv(contenido: bytes, columnas: dict, formato_fecha: str | None) -> pd.DataFrame:
-    crudo = leer_csv_subido(contenido)
-    transacciones = validar_transacciones(csv_generico.convertir(crudo, columnas, formato_fecha or None))
-    return datos.agregar_por_hora(transacciones)
+@st.cache_data(show_spinner=False, ttl=TTL, max_entries=10)
+def agregado_desde_archivo(
+    contenido: bytes, nombre: str, tipo: str, columnas: dict, formato_fecha: str | None
+) -> tuple[pd.DataFrame, dict]:
+    """Devuelve la demanda por hora y un informe de cuántas filas se descartaron."""
+    crudo = leer_archivo(contenido, nombre)
+    informe = {}
+    if tipo == POR_HORA:
+        agregado = csv_generico.totales_por_hora(crudo, columnas, formato_fecha or None, informe)
+    else:
+        convertidas = csv_generico.convertir(crudo, columnas, formato_fecha or None, informe)
+        agregado = datos.agregar_por_hora(validar_transacciones(convertidas))
+    if agregado.empty:
+        raise ValueError("No quedó ninguna fila válida. Revisa las columnas elegidas y el formato de fecha.")
+    return agregado, informe
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, ttl=TTL, max_entries=10)
 def armar_serie(agregado: pd.DataFrame, config_calendario: dict):
     return datos.construir_serie(agregado, config_calendario)
 
 
-@st.cache_resource(show_spinner=False)
+@st.cache_resource(show_spinner=False, ttl=TTL, max_entries=10)
 def entrenar(_serie: pd.DataFrame, _horarios: dict, clave: str, config_texto: str) -> dict:
     """Backtesting y entrenamiento. `clave` y `config_texto` identifican la caché."""
     config = config_desde_dict(yaml.safe_load(config_texto), RAIZ)
     return pronostico.entrenar_serie(_serie, _horarios, config)
+
+
+PISTAS = {
+    "fecha_hora": ["fecha y hora", "día y hora", "dia y hora", "fecha_hora", "fechahora", "datetime", "timestamp"],
+    "fecha": ["fecha", "date", "dia", "día"],
+    "hora": ["hora", "time"],
+    "ticket_id": ["ticket", "factura", "invoice", "pedido", "boleta", "comprobante", "transac", "orden"],
+    "cantidad": ["cliente", "cantidad", "tickets", "ventas", "total", "count"],
+    "sucursal": ["sucursal", "local", "tienda", "store", "branch", "punto de venta"],
+}
+
+
+def adivinar(columnas: list[str], dato: str, excluir: tuple = ()) -> str | None:
+    """La primera columna cuyo nombre contiene alguna pista del dato."""
+    for pista in PISTAS[dato]:
+        for columna in columnas:
+            if pista in columna.lower() and columna not in excluir:
+                return columna
+    return None
+
+
+def indice(opciones: list, valor, defecto: int = 0) -> int:
+    return opciones.index(valor) if valor in opciones else defecto
+
+
+def tabla_horario(horario: dict) -> pd.DataFrame:
+    """Horario por día, legible: 08:00 a 18:00, o Cerrado."""
+    filas = []
+    for dia in range(7):
+        horas = horario.get(dia, [])
+        filas.append({
+            "Día": graficos.NOMBRES_DIA[dia],
+            "Horario": f"{min(horas):02d}:00 a {max(horas) + 1:02d}:00" if horas else "Cerrado",
+        })
+    return pd.DataFrame(filas)
 
 
 def excel_en_memoria(resultado: pd.DataFrame, titulo: str) -> bytes:
@@ -93,41 +152,84 @@ if fuente in DEMOS:
     clave_datos = nombre_demo
 else:
     config_base = {"demanda": {"nombre": "clientes"}, "calendario": {}}
-    archivo = st.sidebar.file_uploader("Archivo CSV con una fila por venta o por ticket", type=["csv"])
+    archivo = st.sidebar.file_uploader("Archivo de ventas", type=["csv", "xlsx"])
     st.sidebar.caption(
-        "Hace falta, como mínimo, la fecha y hora de cada venta y el número de ticket. "
-        "Se recomiendan al menos 6 meses de historia."
+        "🔒 Tu archivo se procesa en la memoria del servidor solo para calcular el pronóstico: "
+        "no se guarda en disco ni se comparte, y se descarta como máximo a la hora. "
+        "Si prefieres que no salga de tu computadora, puedes [correr la herramienta localmente]"
+        "(https://github.com/Jonathanrr98/forecast-demanda-retail#cómo-reproducirlo)."
     )
+    informe = {}
     if archivo is None:
         agregado = None
     else:
         contenido = archivo.getvalue()
-        crudo = leer_csv_subido(contenido)
-        columnas_csv = list(crudo.columns)
+        try:
+            columnas_archivo = [str(c) for c in leer_archivo(contenido, archivo.name).columns]
+        except Exception as error:  # el mensaje se muestra a quien subió el archivo
+            st.sidebar.error(f"No se pudo abrir el archivo: {error}")
+            st.stop()
+        tipo = st.sidebar.radio(
+            "¿Qué trae cada fila?", [POR_VENTA, POR_HORA],
+            help="Una fila por venta: la exportación habitual de la caja. "
+            "Totales por hora: un archivo que ya dice cuántos clientes o tickets hubo en cada hora.",
+        )
         st.sidebar.markdown("**¿Qué columna es cada dato?**")
+        st.sidebar.caption("Se eligieron según los nombres de las columnas: revisa que estén bien.")
+        # Primero se buscan columnas que traen fecha y hora juntas; si no, separadas.
+        col_fecha_hora = adivinar(columnas_archivo, "fecha_hora")
+        col_hora = adivinar(columnas_archivo, "hora", excluir=(col_fecha_hora,))
+        col_fecha = adivinar(columnas_archivo, "fecha", excluir=(col_hora,))
+        dos_columnas = col_fecha_hora is None and col_hora is not None and col_fecha is not None
         separadas = st.sidebar.radio(
-            "Fecha y hora", ["En una sola columna", "En dos columnas"], horizontal=True
+            "Fecha y hora", ["En una sola columna", "En dos columnas"], index=int(dos_columnas), horizontal=True
         ) == "En dos columnas"
         columnas = {}
         if separadas:
-            columnas["fecha"] = st.sidebar.selectbox("Columna de fecha", columnas_csv)
-            columnas["hora"] = st.sidebar.selectbox("Columna de hora", columnas_csv, index=min(1, len(columnas_csv) - 1))
+            columnas["fecha"] = st.sidebar.selectbox("Columna de fecha", columnas_archivo, index=indice(columnas_archivo, col_fecha))
+            columnas["hora"] = st.sidebar.selectbox(
+                "Columna de hora", columnas_archivo, index=indice(columnas_archivo, col_hora, min(1, len(columnas_archivo) - 1))
+            )
         else:
-            columnas["fecha_hora"] = st.sidebar.selectbox("Columna de fecha y hora", columnas_csv)
-        columnas["ticket_id"] = st.sidebar.selectbox("Columna de número de ticket", columnas_csv)
-        sucursal = st.sidebar.selectbox("Columna de sucursal (opcional)", [NINGUNA] + columnas_csv)
+            columnas["fecha_hora"] = st.sidebar.selectbox(
+                "Columna de fecha y hora", columnas_archivo,
+                index=indice(columnas_archivo, col_fecha_hora or col_fecha or col_hora),
+            )
+        usadas = tuple(columnas.values())
+        if tipo == POR_HORA:
+            columnas["cantidad"] = st.sidebar.selectbox(
+                "Columna con la cantidad de la hora", columnas_archivo,
+                index=indice(columnas_archivo, adivinar(columnas_archivo, "cantidad", usadas), len(columnas_archivo) - 1),
+                help="Clientes, tickets o ventas de esa hora.",
+            )
+        else:
+            opciones_ticket = [CADA_FILA] + columnas_archivo
+            ticket = st.sidebar.selectbox(
+                "Columna de número de ticket", opciones_ticket,
+                index=indice(opciones_ticket, adivinar(columnas_archivo, "ticket_id", usadas)),
+                help="Si una venta ocupa varias filas (una por producto), elige la columna del ticket para "
+                "contarla una sola vez. Si cada fila ya es una venta, deja la primera opción.",
+            )
+            if ticket != CADA_FILA:
+                columnas["ticket_id"] = ticket
+        opciones_sucursal = [NINGUNA] + columnas_archivo
+        sucursal = st.sidebar.selectbox(
+            "Columna de sucursal (opcional)", opciones_sucursal,
+            index=indice(opciones_sucursal, adivinar(columnas_archivo, "sucursal", tuple(columnas.values()))),
+        )
         if sucursal != NINGUNA:
             columnas["sucursal"] = sucursal
         formato_fecha = st.sidebar.text_input(
             "Formato de fecha (opcional)", placeholder="%d/%m/%Y %H:%M",
-            help="Déjelo vacío para detectarlo solo. Use %d día, %m mes, %Y año, %H hora, %M minutos.",
+            help="Déjalo vacío para detectarlo solo (día antes que mes). "
+            "Usa %d día, %m mes, %Y año, %H hora, %M minutos.",
         )
         try:
-            agregado = agregado_desde_csv(contenido, columnas, formato_fecha)
+            agregado, informe = agregado_desde_archivo(contenido, archivo.name, tipo, columnas, formato_fecha)
         except Exception as error:  # el mensaje se muestra a quien subió el archivo
             st.sidebar.error(f"No se pudo leer el archivo: {error}")
             agregado = None
-        clave_datos = f"csv-{hash(contenido)}-{columnas}-{formato_fecha}"
+        clave_datos = f"archivo-{hash(contenido)}-{tipo}-{columnas}-{formato_fecha}"
 
     with st.sidebar.expander("Calendario", expanded=True):
         config_base["calendario"]["pais_feriados"] = st.text_input("País para feriados (código ISO)", value="UY")
@@ -155,6 +257,10 @@ with st.sidebar.expander("Dotación", expanded=True):
         minutos = st.number_input("Minutos de atención por cliente", 0.5, 60.0, float(actual["minutos_atencion"]), step=0.5)
         nivel = st.slider("Clientes que esperan menos que el objetivo", 0.5, 0.99, float(actual["nivel_servicio"]), 0.01, format="%.2f")
         espera = st.number_input("Espera objetivo (minutos)", 0.5, 30.0, float(actual["espera_objetivo_min"]), step=0.5)
+    costo_hora = st.number_input(
+        "Costo de una hora de trabajo (opcional)", 0.0, 1_000_000.0, 0.0, step=10.0,
+        help="En tu moneda. Si lo indicas, se estima cuánto cuesta cada plan de dotación.",
+    )
 
 config_dotacion = {
     "metodo": metodo,
@@ -173,19 +279,26 @@ with st.sidebar.expander("Evaluación del modelo"):
 
 # --- Contenido principal -------------------------------------------------------
 
-st.title("Pronóstico de demanda por hora y dotación sugerida")
+st.title("¿Cuántas personas necesitas en cada hora?")
 st.markdown(
-    "Pronostica cuántos clientes van a llegar en cada hora de la semana siguiente y lo traduce en "
-    "**cuántas personas hacen falta en cada franja**. "
+    "Sube las ventas de tu comercio y obtén el **pronóstico de clientes de la semana siguiente**, hora por "
+    "hora, y **cuántas personas poner en cada franja**. Sin instalar nada. "
     "[Código y metodología en GitHub](https://github.com/Jonathanrr98/forecast-demanda-retail)."
 )
+if agregado is None or fuente in DEMOS:
+    paso1, paso2, paso3 = st.columns(3)
+    paso1.markdown("**1 · Sube tus ventas**  \nCSV o Excel exportado de la caja: una fila por venta o totales por hora.")
+    paso2.markdown("**2 · Revisa y ajusta**  \nCuántos clientes atiende una persona y con cuánto margen planificar.")
+    paso3.markdown("**3 · Descarga el plan**  \nExcel con el detalle por día y CSV para tu planificador de turnos.")
+st.divider()
 
 if agregado is None:
     st.info(
-        "Suba un CSV de ventas en la barra lateral, o elija una de las demos.\n\n"
-        "Formato mínimo: una fila por venta (o por producto vendido) con la fecha y hora y el número de "
-        "ticket. El separador y el orden de las columnas no importan: en la barra lateral se indica qué "
-        "columna es cada dato.\n\n"
+        "Sube tu archivo en la barra lateral, o elige una de las demos para ver un ejemplo.\n\n"
+        "**Lo mínimo que hace falta:** la fecha y la hora de cada venta. Si una venta ocupa varias filas "
+        "(una por producto), también el número de ticket. El separador y el orden de las columnas no "
+        "importan: en la barra lateral indicas qué columna es cada dato. Se recomiendan al menos "
+        "6 meses de historia.\n\n"
         "```\nFecha;Hora;Ticket\n01/03/2024;09:12;1001\n01/03/2024;09:15;1002\n```"
     )
     st.download_button(
@@ -205,6 +318,72 @@ with st.spinner("Armando la serie por hora..."):
     serie, horarios = armar_serie(agregado, config["calendario"])
 
 semanas_totales = (serie["fecha_hora"].max() - serie["fecha_hora"].min()).days / 7
+
+
+def revisar_datos() -> bool:
+    """Muestra cómo se leyó el archivo. Devuelve False si no se puede seguir."""
+    st.subheader("Revisa cómo se leyeron tus datos")
+    st.caption("Antes de pronosticar, confirma que esto coincide con lo que sabes de tu comercio.")
+    leidas = informe.get("filas_leidas", 0)
+    descartadas = sum(v for k, v in informe.items() if k != "filas_leidas")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Filas leídas", f"{leidas:,}".replace(",", "."))
+    c2.metric("Filas descartadas", f"{descartadas:,}".replace(",", "."))
+    c3.metric("Semanas de historia", f"{semanas_totales:.0f}")
+    c4.metric(f"{nombre_demanda.capitalize()} en total", f"{serie['tickets'].sum():,.0f}".replace(",", "."))
+    st.write(
+        f"Del **{serie['fecha_hora'].min():%d/%m/%Y}** al **{serie['fecha_hora'].max():%d/%m/%Y}** · "
+        f"{serie['sucursal'].nunique()} sucursal(es): {', '.join(sorted(serie['sucursal'].unique()))}"
+    )
+
+    se_puede = True
+    motivos = {
+        "fecha_ilegible": "con fecha u hora que no se pudo leer",
+        "unidades_no_positivas": "con cantidad cero o negativa (devoluciones o ajustes)",
+        "cantidad_invalida": "con una cantidad vacía o que no es un número",
+    }
+    for clave, texto in motivos.items():
+        if informe.get(clave):
+            st.warning(f"Se descartaron {informe[clave]:,} filas {texto}.".replace(",", "."))
+    if leidas and informe.get("fecha_ilegible", 0) > 0.05 * leidas:
+        st.warning("Muchas fechas no se pudieron leer: prueba indicando el formato de fecha en la barra lateral.")
+    if (agregado["fecha_hora"].dt.hour == 0).all():
+        st.error(
+            "Todas las ventas figuran a las 00:00: parece que la columna elegida trae solo la fecha. "
+            "Si la hora está en otra columna, elige **En dos columnas** en la barra lateral. "
+            "Para pronosticar por hora hace falta la hora de cada venta."
+        )
+        se_puede = False
+    if semanas_totales < 6:
+        st.error(f"Los datos cubren {semanas_totales:.1f} semanas: hacen falta al menos 6 para pronosticar.")
+        se_puede = False
+    elif semanas_totales < config["modelo"]["semanas_historia_minima"] + config["modelo"]["semanas_prueba"]:
+        st.info(
+            "Con esta historia no alcanza para evaluar el modelo con semanas de prueba: se usará el promedio "
+            "de las últimas 4 semanas, que es lo más robusto con pocos datos."
+        )
+    abiertas = serie[serie["abierto"]]
+    if se_puede and abiertas["tickets"].mean() < 1:
+        st.warning(
+            f"En promedio hay menos de 1 {nombre_demanda[:-1] if nombre_demanda.endswith('s') else nombre_demanda} "
+            "por hora abierta: con tan poca demanda, el pronóstico va a ser poco preciso."
+        )
+
+    for local in sorted(horarios):
+        st.markdown(f"**Horario detectado{f' · {local}' if len(horarios) > 1 else ''}**")
+        st.dataframe(tabla_horario(horarios[local]), hide_index=True)
+    st.caption(
+        "El horario se detecta con las horas en que hubo ventas en al menos la mitad de las semanas. "
+        "Los días de apertura habitual sin ninguna venta se tratan como cerrados."
+    )
+    return se_puede
+
+
+if fuente == OPCION_CSV and st.session_state.get("revisado") != clave_datos:
+    if revisar_datos() and st.button("Se ve bien: generar el pronóstico", type="primary"):
+        st.session_state["revisado"] = clave_datos
+        st.rerun()
+    st.stop()
 if semanas_totales < 6:
     st.error(f"Los datos cubren {semanas_totales:.1f} semanas: hacen falta al menos 6 para pronosticar.")
     st.stop()
@@ -226,15 +405,67 @@ backtest = artefacto["backtest"]
 sucursales = sorted(serie["sucursal"].unique())
 sucursal = st.selectbox("Sucursal", sucursales) if len(sucursales) > 1 else sucursales[0]
 serie_local = serie[serie["sucursal"] == sucursal]
-abiertas = serie_local[serie_local["abierto"]]
 semana = pd.Timestamp(tabla["fecha"].min())
 
+def miles(valor: float) -> str:
+    return f"{valor:,.0f}".replace(",", ".")
+
+
+def porcentaje(valor: float) -> str:
+    return f"{valor:.0%}".replace("%", " %")
+
+
+del_local = tabla[tabla["sucursal"] == sucursal]
+horas_semana = int(del_local["personas_sugeridas"].sum())
+etiqueta_plan = f"P{round(cuantil * 100)}"
+st.subheader(f"Plan para la semana del {semana:%d/%m/%Y}")
+if fuente in DEMOS:
+    st.caption(
+        f"Ejemplo con datos públicos e históricos: la \"semana siguiente\" es la del {semana:%d/%m/%Y}. "
+        "Para usar tus datos, elige **Subir mis ventas** en la barra lateral."
+    )
+
 c1, c2, c3, c4 = st.columns(4)
-semanas_historia = (serie_local["fecha_hora"].max() - serie_local["fecha_hora"].min()).days // 7
-c1.metric("Semanas de historia", f"{semanas_historia}", help=f"Del {serie_local['fecha_hora'].min():%d/%m/%Y} al {serie_local['fecha_hora'].max():%d/%m/%Y}")
-c2.metric(f"{nombre_demanda.capitalize()} en total", f"{serie_local['tickets'].sum():,.0f}".replace(",", "."))
-c3.metric(f"{nombre_demanda.capitalize()} por hora abierta", f"{abiertas['tickets'].mean():.1f}".replace(".", ","))
-c4.metric("Semana pronosticada", f"{semana:%d/%m/%Y}")
+c1.metric(
+    "Horas-persona sugeridas", miles(horas_semana),
+    help=f"Suma de las personas sugeridas en cada hora abierta de la semana, planificando con el {etiqueta_plan}.",
+)
+backtest_local = None if artefacto["backtest"] is None else artefacto["backtest"].query("sucursal == @sucursal")
+if backtest_local is not None and not backtest_local.empty:
+    elegido = getattr(artefacto["metodos"][sucursal], "nombre", "gradient_boosting")
+    sugeridas_prueba = dotacion.calcular_personas(backtest_local[f"{elegido}_p{round(cuantil * 100)}"], config_dotacion)
+    comparacion = dotacion.dotacion_fija_equivalente(backtest_local["real"], sugeridas_prueba, config_dotacion)
+    semanas_eval = backtest_local["semana"].nunique()
+    plan_h = comparacion["plan"]["horas_persona_sugeridas"] / semanas_eval
+    fija_h = comparacion["fija"]["horas_persona_sugeridas"] / semanas_eval
+    fijas = comparacion["personas_fijas"]
+    c2.metric(
+        f"Frente a {fijas} personas fijas", f"{(plan_h - fija_h) / fija_h:+.0%}".replace("%", " %") + " horas",
+        help=(
+            f"En las {semanas_eval} semanas de prueba, la dotación fija más chica que quedó corta en igual o "
+            f"menos horas que el plan fue poner {fijas} personas siempre: {miles(fija_h)} horas-persona por "
+            f"semana. El plan sugerido usó {miles(plan_h)}."
+        ),
+    )
+    c3.metric(
+        "Horas con personal insuficiente", porcentaje(comparacion["plan"]["porcentaje_horas_con_faltante"]),
+        delta=f"con {fijas} fijas: {porcentaje(comparacion['fija']['porcentaje_horas_con_faltante'])}",
+        delta_color="off",
+        help="Proporción de horas de las semanas de prueba en que el plan dejó menos personas de las que hacían falta según la demanda real.",
+    )
+    if costo_hora > 0:
+        diferencia = (fija_h - plan_h) * costo_hora
+        c4.metric(
+            "Ahorro por semana" if diferencia >= 0 else "Costo adicional por semana", f"$ {miles(abs(diferencia))}",
+            help=f"Diferencia de horas-persona por semana frente a {fijas} personas fijas, por el costo de una hora.",
+        )
+    else:
+        c4.metric("Máximo de personas a la vez", int(del_local["personas_sugeridas"].max()),
+                  help="Indica el costo de una hora de trabajo en la barra lateral para ver el ahorro en dinero.")
+else:
+    c2.metric("Frente a una dotación fija", "—", help="Hace falta más historia para evaluar el plan con semanas de prueba.")
+    c3.metric("Horas con personal insuficiente", "—", help="Hace falta más historia para evaluar el plan con semanas de prueba.")
+    c4.metric("Máximo de personas a la vez", int(del_local["personas_sugeridas"].max()))
 
 pestana_dotacion, pestana_demanda, pestana_modelo, pestana_descargas = st.tabs(
     ["👥 Dotación sugerida", "📅 Patrón de demanda", "🎯 Precisión del modelo", "⬇️ Descargas"]
@@ -242,9 +473,7 @@ pestana_dotacion, pestana_demanda, pestana_modelo, pestana_descargas = st.tabs(
 
 # Dotación -----------------------------------------------------------------------
 with pestana_dotacion:
-    del_local = tabla[tabla["sucursal"] == sucursal]
     resumen = reportes.resumen_por_dia(del_local)
-    st.subheader(f"Semana del {semana:%d/%m/%Y}")
     st.dataframe(
         resumen.drop(columns=["sucursal"]).rename(
             columns={
@@ -306,11 +535,17 @@ with pestana_dotacion:
 
 # Demanda ------------------------------------------------------------------------
 with pestana_demanda:
+    abiertas = serie_local[serie_local["abierto"]]
+    d1, d2, d3 = st.columns(3)
+    d1.metric("Semanas de historia", (serie_local["fecha_hora"].max() - serie_local["fecha_hora"].min()).days // 7,
+              help=f"Del {serie_local['fecha_hora'].min():%d/%m/%Y} al {serie_local['fecha_hora'].max():%d/%m/%Y}")
+    d2.metric(f"{nombre_demanda.capitalize()} en total", miles(serie_local["tickets"].sum()))
+    d3.metric(f"{nombre_demanda.capitalize()} por hora abierta", f"{abiertas['tickets'].mean():.1f}".replace(".", ","))
     st.pyplot(graficos.mapa_calor(serie_local, nombre=nombre_demanda), width="stretch")
     izquierda, derecha = st.columns([1, 2])
     with izquierda:
         st.markdown("**Horario detectado en los datos**")
-        st.dataframe(datos.resumen_horario(horarios[sucursal]), hide_index=True, width="stretch")
+        st.dataframe(tabla_horario(horarios[sucursal]), hide_index=True, width="stretch")
     with derecha:
         cerrados = sorted(serie_local.loc[serie_local["en_horario"] & serie_local["cerrado"], "fecha"].dt.date.unique())
         st.markdown("**Días de apertura habitual sin ventas (se tratan como cerrados)**")

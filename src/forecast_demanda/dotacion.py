@@ -108,3 +108,23 @@ def agregar_dotacion(pronostico: pd.DataFrame, config_dotacion: dict) -> pd.Data
     salida = pronostico.copy()
     salida["personas_sugeridas"] = calcular_personas(salida[columna], config_dotacion)
     return salida
+
+
+def dotacion_fija_equivalente(real, sugeridas, config_dotacion: dict) -> dict:
+    """La dotación fija más chica que deja cortas igual o menos horas que el plan.
+
+    Sirve para comparar el plan sugerido con la alternativa habitual, poner
+    siempre la misma cantidad de personas, a un nivel de servicio parecido:
+    la fija nunca queda peor cubierta que el plan.
+    Devuelve las personas de la dotación fija y el costo de ambos planes.
+    """
+    plan = costo_de_equivocarse(real, sugeridas, config_dotacion)
+    necesarias = calcular_personas(real, config_dotacion)
+    n = len(necesarias)
+    personas = max(int(config_dotacion.get("dotacion_minima", 1)), 1)
+    while True:
+        fija = costo_de_equivocarse(real, np.full(n, personas), config_dotacion)
+        if fija["porcentaje_horas_con_faltante"] <= plan["porcentaje_horas_con_faltante"] or personas >= necesarias.max():
+            break
+        personas += 1
+    return {"personas_fijas": personas, "plan": plan, "fija": fija}

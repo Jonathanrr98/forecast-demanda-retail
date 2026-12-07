@@ -10,7 +10,13 @@ Este proyecto pronostica la demanda por hora de un comercio para la semana sigui
 
 **👉 [pronostico-demanda-dotacion.streamlit.app](https://pronostico-demanda-dotacion.streamlit.app)**
 
-La app web permite usar las dos demos o **subir el CSV de ventas de un comercio**, ajustar la capacidad por persona, el método de dotación (capacidad o Erlang C) y el margen (P50 o P80), y descargar el CSV y el Excel resultantes. Para correrla localmente:
+La app web permite probarlo con dos demos o con **las ventas de tu propio comercio**, sin instalar nada:
+
+1. **Sube tus ventas** en CSV o Excel, tal como salen de la caja: una fila por venta (con o sin número de ticket) o totales por hora. Las columnas se reconocen por su nombre y se pueden corregir.
+2. **Revisa cómo se leyeron**: período, filas descartadas y por qué, y el horario detectado de cada día, antes de pronosticar.
+3. **Ajusta y descarga**: capacidad por persona o Erlang C, margen P50 o P80, y opcionalmente el costo de una hora de trabajo. Obtienes las horas-persona de la semana, la comparación con una dotación fija y el Excel y el CSV del plan.
+
+El archivo se procesa en memoria y no se guarda. Para que los datos no salgan de tu computadora, puedes correr la app localmente:
 
 ```bash
 streamlit run app.py
