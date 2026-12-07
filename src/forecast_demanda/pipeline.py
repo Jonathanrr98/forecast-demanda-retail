@@ -74,7 +74,11 @@ def ejecutar(ruta_config: str, semana: str | None = None) -> dict:
     csv = reportes.escribir_csv(resultado, salidas / "dotacion_sugerida.csv")
     inicio = resultado["fecha"].min()
     excel = reportes.escribir_excel(
-        resultado, salidas / "dotacion_semanal.xlsx", titulo=f"Dotación sugerida · semana del {inicio:%d/%m/%Y}"
+        resultado,
+        salidas / "dotacion_semanal.xlsx",
+        titulo=f"Dotación sugerida · semana del {inicio:%d/%m/%Y}",
+        cambios_de_turno=config["dotacion"].get("cambios_de_turno"),
+        cuantil=config["dotacion"]["cuantil"],
     )
     print(f"   {csv}\n   {excel}")
 

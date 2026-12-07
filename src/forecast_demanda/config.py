@@ -53,6 +53,9 @@ DEFAULTS = {
         "minutos_atencion": 8,
         "nivel_servicio": 0.8,
         "espera_objetivo_min": 3,
+        # Horas en que empieza un turno nuevo, por ejemplo [13] o [12, 16].
+        # Si se indican, el Excel suma una hoja con la dotación por turno.
+        "cambios_de_turno": None,
     },
     "salidas": {
         "carpeta_datos": "data/processed",

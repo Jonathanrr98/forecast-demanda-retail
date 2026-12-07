@@ -12,15 +12,14 @@ import joblib
 import pandas as pd
 
 from forecast_demanda import calendario, datos, dotacion, evaluacion, features
-from forecast_demanda.adaptadores import cargar_transacciones
+from forecast_demanda.adaptadores import cargar_agregado
 from forecast_demanda.config import ruta_proyecto
 from forecast_demanda.modelos import crear_metodo
 
 
 def preparar_serie(config: dict) -> tuple[pd.DataFrame, dict]:
     """Carga las transacciones y arma la serie horaria con su horario."""
-    transacciones = cargar_transacciones(config)
-    return datos.construir_serie(datos.agregar_por_hora(transacciones), config["calendario"])
+    return datos.construir_serie(cargar_agregado(config), config["calendario"])
 
 
 def _ruta_modelo(config: dict) -> Path:
@@ -123,11 +122,38 @@ def pronosticar(config: dict, semana: str | pd.Timestamp | None = None) -> pd.Da
 def pronosticar_serie(
     artefacto: dict, serie: pd.DataFrame, config: dict, semana: str | pd.Timestamp | None = None
 ) -> pd.DataFrame:
-    """Igual que `pronosticar`, con el artefacto y la serie ya en memoria."""
-    semana = semana_por_defecto(serie) if semana is None else pd.Timestamp(semana)
+    """Igual que `pronosticar`, con el artefacto y la serie ya en memoria.
+
+    Por defecto pronostica la semana siguiente a los datos. Se puede pedir una
+    semana posterior: las semanas intermedias se completan con su propio
+    pronóstico P50 y se pronostica a partir de ahí. La precisión medida en el
+    backtesting vale para la semana siguiente; más adelante, el error crece.
+    """
+    defecto = semana_por_defecto(serie)
+    semana = defecto if semana is None else pd.Timestamp(semana)
     if semana.day_of_week != 0:
         raise ValueError(f"La semana debe empezar un lunes; {semana:%Y-%m-%d} no lo es.")
+    for intermedia in pd.date_range(defecto, semana - pd.Timedelta(days=7), freq="7D"):
+        serie = _completar_con_pronostico(artefacto, serie, config, intermedia)
+    return _pronosticar_semana(artefacto, serie, config, semana)
 
+
+def _completar_con_pronostico(artefacto: dict, serie: pd.DataFrame, config: dict, semana: pd.Timestamp) -> pd.DataFrame:
+    """Agrega a la serie las horas de `semana` que faltan, con el pronóstico P50 como demanda."""
+    pronostico = _pronosticar_semana(artefacto, serie, config, semana)
+    nuevas = []
+    for sucursal in artefacto["metodos"]:
+        grilla = _grilla_futura(sucursal, semana, artefacto["horarios"][sucursal], config)
+        del_local = pronostico.loc[pronostico["sucursal"] == sucursal, ["fecha_hora", "demanda_p50"]]
+        grilla = grilla.merge(del_local, on="fecha_hora", how="left")
+        grilla["tickets"] = grilla["demanda_p50"].where(grilla["abierto"], 0).fillna(0)
+        grilla["unidades"] = grilla["tickets"]
+        conocidas = serie.loc[serie["sucursal"] == sucursal, "fecha_hora"]
+        nuevas.append(grilla[~grilla["fecha_hora"].isin(conocidas)].drop(columns="demanda_p50"))
+    return pd.concat([serie, *nuevas], ignore_index=True).sort_values(["sucursal", "fecha_hora"], ignore_index=True)
+
+
+def _pronosticar_semana(artefacto: dict, serie: pd.DataFrame, config: dict, semana: pd.Timestamp) -> pd.DataFrame:
     salidas = []
     for sucursal, metodo in artefacto["metodos"].items():
         historia = serie[(serie["sucursal"] == sucursal) & (serie["fecha_hora"] < semana)]

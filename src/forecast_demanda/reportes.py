@@ -56,8 +56,50 @@ def resumen_por_dia(tabla: pd.DataFrame) -> pd.DataFrame:
     return resumen.round(1)
 
 
-def escribir_excel(pronostico: pd.DataFrame, ruta: str | Path, titulo: str = "") -> Path:
-    """Excel semanal: una hoja de resumen y una hoja por día con el detalle por hora."""
+def cambios_de_turno_por_defecto(tabla: pd.DataFrame) -> list[int]:
+    """Un cambio de turno a mitad del horario más amplio de la semana."""
+    return [int(round((tabla["hora"].min() + tabla["hora"].max() + 1) / 2))]
+
+
+def dotacion_por_turno(tabla: pd.DataFrame, cambios: list[int]) -> pd.DataFrame:
+    """Agrupa la dotación por hora en turnos.
+
+    `cambios` son las horas en que empieza un turno nuevo (por ejemplo [13]
+    arma un turno hasta las 13 y otro desde las 13). Cada turno lleva las
+    personas de su hora más exigente, para que ninguna hora quede corta; a
+    cambio, sobra gente en las horas más tranquilas del turno. Por eso se
+    devuelven las horas-persona de ambos planes.
+    """
+    cortes = sorted(set(int(c) for c in cambios))
+    tabla = tabla.assign(turno=tabla["hora"].apply(lambda h: sum(h >= c for c in cortes) + 1))
+    turnos = (
+        tabla.groupby(["sucursal", "fecha", "turno"])
+        .agg(
+            inicio=("hora", "min"),
+            fin=("hora", "max"),
+            horas=("hora", "size"),
+            personas=("personas_sugeridas", "max"),
+            personas_minimas=("personas_sugeridas", "min"),
+            horas_persona_por_hora=("personas_sugeridas", "sum"),
+        )
+        .reset_index()
+    )
+    turnos["fin"] = turnos["fin"] + 1
+    turnos["horas_persona_turno"] = turnos["personas"] * turnos["horas"]
+    dias = pd.to_datetime(turnos["fecha"]).dt.day_of_week
+    turnos.insert(2, "dia", [NOMBRES_DIA[d] for d in dias])
+    turnos["horario"] = [f"{i:02d}:00 a {f:02d}:00" for i, f in zip(turnos["inicio"], turnos["fin"])]
+    return turnos
+
+
+def escribir_excel(
+    pronostico: pd.DataFrame,
+    ruta: str | Path,
+    titulo: str = "",
+    cambios_de_turno: list[int] | None = None,
+    cuantil: float = 0.8,
+) -> Path:
+    """Excel semanal: resumen, turnos (si se indican) y una hoja por día con el detalle por hora."""
     ruta = Path(ruta)
     ruta.parent.mkdir(parents=True, exist_ok=True)
     tabla = tabla_dotacion(pronostico)
@@ -66,7 +108,13 @@ def escribir_excel(pronostico: pd.DataFrame, ruta: str | Path, titulo: str = "")
         resumen.to_excel(excel, sheet_name="Resumen", index=False, startrow=2)
         hoja = excel.sheets["Resumen"]
         hoja["A1"] = titulo or "Dotación sugerida para la semana"
-        hoja["A2"] = "Personas calculadas con el pronóstico P80. Una franja = una hora."
+        hoja["A2"] = f"Personas calculadas con el pronóstico P{round(cuantil * 100)}. Una franja = una hora."
+        if cambios_de_turno:
+            turnos = dotacion_por_turno(tabla, cambios_de_turno)
+            turnos[["sucursal", "fecha", "dia", "turno", "horario", "personas", "horas_persona_turno"]].rename(
+                columns={"horas_persona_turno": "horas_persona"}
+            ).to_excel(excel, sheet_name="Turnos", index=False, startrow=2)
+            excel.sheets["Turnos"]["A1"] = "Turnos: cada uno con las personas de su hora más exigente."
         for (sucursal, fecha), del_dia in tabla.groupby(["sucursal", "fecha"]):
             fecha_ts = pd.Timestamp(fecha)
             nombre = f"{NOMBRES_DIA[fecha_ts.day_of_week][:3]} {fecha_ts:%d-%m}"

@@ -38,7 +38,14 @@ def main() -> None:
         resultado = pronostico.pronosticar(config, argumentos.semana)
         salidas = ruta_proyecto(config, config["salidas"]["carpeta_salidas"])
         print(reportes.escribir_csv(resultado, salidas / "dotacion_sugerida.csv"))
-        print(reportes.escribir_excel(resultado, salidas / "dotacion_semanal.xlsx"))
+        print(
+            reportes.escribir_excel(
+                resultado,
+                salidas / "dotacion_semanal.xlsx",
+                cambios_de_turno=config["dotacion"].get("cambios_de_turno"),
+                cuantil=config["dotacion"]["cuantil"],
+            )
+        )
 
 
 if __name__ == "__main__":

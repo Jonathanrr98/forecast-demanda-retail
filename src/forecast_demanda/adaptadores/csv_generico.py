@@ -7,7 +7,8 @@ Se configura en el YAML, sin tocar código:
     fuente:
       adaptador: csv_generico
       ruta: data/raw/ventas.csv
-      separador: ","
+      tipo: por_venta        # o totales_por_hora (con la columna `cantidad`)
+      separador: ","         # "auto" lo detecta
       decimal: "."
       columnas:              # nombre en el CSV -> nombre estándar
         fecha_hora: Fecha y hora
@@ -21,6 +22,9 @@ Si la fecha y la hora vienen en columnas separadas, se indican `fecha` y
 
 Si el archivo ya trae totales por hora (por ejemplo, una exportación con
 "clientes por hora"), se usa `totales_por_hora` en lugar de `convertir`.
+
+También lee Excel (.xlsx, primera hoja). Si no se indica la codificación,
+prueba UTF-8 y, si falla, Latin-1 (habitual en exportaciones de cajas).
 
 Opcionales:
     url: https://...          # se descarga a `ruta` si el archivo no existe
@@ -37,24 +41,40 @@ import pandas as pd
 
 def cargar(fuente: dict, carpeta_cache: Path | None = None) -> pd.DataFrame:
     """Lee el archivo y renombra las columnas al formato estándar."""
+    return convertir(leer(fuente), fuente["columnas"], fuente.get("formato_fecha"))
+
+
+def cargar_totales(fuente: dict) -> pd.DataFrame:
+    """Lee un archivo de totales por hora (`tipo: totales_por_hora`)."""
+    return totales_por_hora(leer(fuente), fuente["columnas"], fuente.get("formato_fecha"))
+
+
+def leer(fuente: dict) -> pd.DataFrame:
+    """Lee el archivo tal cual (CSV, Excel o Parquet) y quita las filas excluidas."""
     ruta = Path(fuente["ruta"])
     if not ruta.exists() and fuente.get("url"):
         ruta.parent.mkdir(parents=True, exist_ok=True)
         print(f"Descargando {fuente['url']} ...")
         urllib.request.urlretrieve(fuente["url"], ruta)
 
-    if ruta.suffix == ".parquet" or ruta.suffix == ".pq":
+    if ruta.suffix in (".parquet", ".pq"):
         crudo = pd.read_parquet(ruta)
+    elif ruta.suffix == ".xlsx":
+        crudo = pd.read_excel(ruta, sheet_name=0)
     else:
-        crudo = pd.read_csv(
-            ruta,
-            sep=fuente.get("separador", ","),
-            decimal=fuente.get("decimal", "."),
-            encoding=fuente.get("codificacion", "utf-8"),
-        )
+        separador = fuente.get("separador", ",")
+        opciones = {"sep": None, "engine": "python"} if separador == "auto" else {"sep": separador}
+        codificaciones = [fuente["codificacion"]] if fuente.get("codificacion") else ["utf-8", "latin-1"]
+        for codificacion in codificaciones:
+            try:
+                crudo = pd.read_csv(ruta, decimal=fuente.get("decimal", "."), encoding=codificacion, **opciones)
+                break
+            except UnicodeDecodeError:
+                if codificacion == codificaciones[-1]:
+                    raise
     for columna, valores in (fuente.get("excluir") or {}).items():
         crudo = crudo[~crudo[columna].isin(valores)]
-    return convertir(crudo, fuente["columnas"], fuente.get("formato_fecha"))
+    return crudo
 
 
 def _texto_fecha_hora(crudo: pd.DataFrame, columnas: dict) -> pd.Series:

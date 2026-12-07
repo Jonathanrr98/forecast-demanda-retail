@@ -89,3 +89,20 @@ def test_dotacion_fija_equivalente_cubre_igual_o_mejor():
     assert resultado["personas_fijas"] == 3
     assert resultado["fija"]["horas_persona_sugeridas"] == 18
     assert resultado["plan"]["horas_persona_sugeridas"] == 11
+
+
+def test_dotacion_por_turno_usa_la_hora_mas_exigente():
+    tabla = pd.DataFrame(
+        {
+            "sucursal": "principal",
+            "fecha": "2024-03-04",
+            "hora": [9, 10, 11, 12, 13, 14],
+            "personas_sugeridas": [1, 2, 3, 2, 1, 1],
+        }
+    )
+    turnos = reportes.dotacion_por_turno(tabla, [12])
+    assert list(turnos["horario"]) == ["09:00 a 12:00", "12:00 a 15:00"]
+    assert list(turnos["personas"]) == [3, 2]
+    assert list(turnos["horas_persona_turno"]) == [9, 6]
+    assert list(turnos["horas_persona_por_hora"]) == [6, 4]
+    assert reportes.cambios_de_turno_por_defecto(tabla) == [12]

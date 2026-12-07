@@ -79,3 +79,23 @@ def test_backtest_entrena_solo_con_el_pasado():
     resultados = evaluacion.backtest(tabla, config)
     assert resultados["semana"].nunique() == 2
     assert {"gradient_boosting_p80", "promedio_4sem_p50"} <= set(resultados.columns)
+
+
+def test_pronostico_de_semanas_posteriores_completa_las_intermedias():
+    from forecast_demanda import datos, pronostico
+    from forecast_demanda.config import config_desde_dict
+
+    # Diez semanas de lunes a viernes, de 9 a 12, con 4 clientes por hora.
+    horas = pd.date_range("2024-01-01", "2024-03-10 23:00", freq="h")
+    horas = horas[(horas.day_of_week < 5) & (horas.hour >= 9) & (horas.hour < 12)]
+    agregado = pd.DataFrame({"sucursal": "principal", "fecha_hora": horas, "tickets": 4, "unidades": 4})
+    config = config_desde_dict({"calendario": {"pais_feriados": None}}, ".")
+    serie, horarios = datos.construir_serie(agregado, config["calendario"])
+    artefacto = pronostico.entrenar_serie(serie, horarios, config)  # poca historia: promedio de 4 semanas
+
+    siguiente = pronostico.pronosticar_serie(artefacto, serie, config)
+    dos_despues = pronostico.pronosticar_serie(artefacto, serie, config, siguiente["fecha"].min() + pd.Timedelta(weeks=2))
+    assert siguiente["fecha"].min() == pd.Timestamp("2024-03-11")
+    assert len(dos_despues) == 15
+    assert dos_despues["demanda_p50"].notna().all()
+    assert np.allclose(dos_despues["demanda_p50"], 4)

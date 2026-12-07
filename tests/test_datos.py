@@ -181,3 +181,25 @@ def test_totales_por_hora_suma_por_franja_y_descarta_cantidades_invalidas():
     assert list(agregado["tickets"]) == [7, 5]
     assert list(agregado.columns) == ["sucursal", "fecha_hora", "tickets", "unidades"]
     assert informe["cantidad_invalida"] == 1
+
+
+def test_configuracion_de_totales_por_hora_se_carga_desde_archivo(tmp_path):
+    from forecast_demanda.adaptadores import cargar_agregado
+    from forecast_demanda.config import config_desde_dict
+
+    (tmp_path / "totales.csv").write_text("Día y hora;Clientes\n01/02/2024 09:00;5\n01/02/2024 10:00;7\n", encoding="latin-1")
+    config = config_desde_dict(
+        {
+            "fuente": {
+                "adaptador": "csv_generico",
+                "tipo": "totales_por_hora",
+                "ruta": "totales.csv",
+                "separador": "auto",
+                "columnas": {"fecha_hora": "Día y hora", "cantidad": "Clientes"},
+            }
+        },
+        tmp_path,
+    )
+    agregado = cargar_agregado(config)
+    assert list(agregado["tickets"]) == [5, 7]
+    assert agregado["fecha_hora"].iloc[0] == pd.Timestamp("2024-02-01 09:00")
