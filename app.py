@@ -11,6 +11,7 @@ vencen a la hora (TTL), para no retener datos de nadie más de lo necesario.
 """
 
 import io
+import re
 import tempfile
 from pathlib import Path
 
@@ -132,10 +133,54 @@ def tabla_horario(horario: dict) -> pd.DataFrame:
     return pd.DataFrame(filas)
 
 
-def excel_en_memoria(resultado: pd.DataFrame, titulo: str) -> bytes:
+def excel_en_memoria(resultado: pd.DataFrame, titulo: str, cambios: list[int], cuantil: float) -> bytes:
     with tempfile.TemporaryDirectory() as carpeta:
-        ruta = reportes.escribir_excel(resultado, Path(carpeta) / "dotacion.xlsx", titulo=titulo)
+        ruta = reportes.escribir_excel(
+            resultado, Path(carpeta) / "dotacion.xlsx", titulo=titulo, cambios_de_turno=cambios, cuantil=cuantil
+        )
         return ruta.read_bytes()
+
+
+def leer_cambios_de_turno(texto: str) -> list[int]:
+    """'13' o '12, 16' -> [13] o [12, 16]. Ignora lo que no sea una hora válida."""
+    horas = [int(x) for x in re.findall(r"\d+", texto)]
+    return sorted({h for h in horas if 0 < h < 24})
+
+
+def configuracion_para_descargar(cambios: list[int]) -> str:
+    """YAML para correr lo mismo con la línea de comandos, por ejemplo cada semana."""
+    dotacion_yaml = {**config_dotacion, "cuantil": float(cuantil), "cambios_de_turno": cambios}
+    if fuente in DEMOS:
+        propia = leer_config_demo(DEMOS[fuente])
+        propia = {**propia, "dotacion": dotacion_yaml}
+        propia.setdefault("modelo", {})["semanas_prueba"] = semanas_prueba
+    else:
+        columnas_yaml = dict(columnas)
+        propia = {
+            "nombre": "Mi comercio",
+            "fuente": {
+                "adaptador": "csv_generico",
+                "tipo": "totales_por_hora" if tipo == POR_HORA else "por_venta",
+                "ruta": f"data/raw/{archivo.name}",
+                "separador": "auto",
+                "columnas": columnas_yaml,
+            },
+            "calendario": {k: config_base["calendario"][k] for k in ("pais_feriados", "cierra_en_feriados")},
+            "demanda": {"nombre": nombre_demanda},
+            "modelo": {"semanas_prueba": semanas_prueba},
+            "dotacion": dotacion_yaml,
+            "salidas": {"carpeta_salidas": "outputs/mi_comercio", "carpeta_figuras": "reports/figures/mi_comercio"},
+        }
+        if formato_fecha:
+            propia["fuente"]["formato_fecha"] = formato_fecha
+    encabezado = (
+        "# Configuración generada con la app web. Para usarla con la línea de comandos:\n"
+        f"#   1. Copia tu archivo de ventas a {propia['fuente'].get('ruta', 'la ruta indicada abajo')}\n"
+        "#   2. Guarda este archivo en configs/mi_comercio.yaml\n"
+        "#   3. python -m forecast_demanda.pipeline --config configs/mi_comercio.yaml\n"
+        "# Cada semana, con el archivo actualizado, el paso 3 genera el CSV y el Excel nuevos.\n\n"
+    )
+    return encabezado + yaml.safe_dump(propia, allow_unicode=True, sort_keys=False)
 
 
 # --- Barra lateral -------------------------------------------------------------
@@ -392,10 +437,29 @@ config_modelo = {k: config[k] for k in ("calendario", "demanda", "modelo")}
 with st.spinner("Evaluando modelos con backtesting y entrenando (puede tardar unos segundos)..."):
     try:
         artefacto = entrenar(serie, horarios, clave_datos, yaml.safe_dump(config_modelo, allow_unicode=True))
-        resultado = pronostico.pronosticar_serie(artefacto, serie, config)
     except ValueError as error:
         st.error(str(error))
         st.stop()
+
+primera_semana = pronostico.semana_por_defecto(serie)
+opciones_semana = [primera_semana + pd.Timedelta(weeks=k) for k in range(3)]
+semana_elegida = st.selectbox(
+    "Semana a planificar",
+    opciones_semana,
+    format_func=lambda s: f"Semana del {s:%d/%m/%Y}"
+    + (" · la siguiente a tus datos" if s == primera_semana else
+       f" · {(s - primera_semana).days // 7 + 1} semanas adelante (menos precisa)"),
+    help="El modelo se evaluó pronosticando la semana siguiente. Para semanas más adelante, las semanas "
+    "intermedias se completan con su propio pronóstico, y el error crece.",
+)
+fin_datos = serie["fecha_hora"].max()
+if fin_datos >= semana_elegida and fuente not in DEMOS:
+    st.caption(
+        f"Tus datos llegan hasta el {fin_datos:%d/%m/%Y}, dentro de esta semana. Como en la evaluación, el "
+        "pronóstico usa solo lo registrado hasta el domingo anterior."
+    )
+with st.spinner("Pronosticando la semana..."):
+    resultado = pronostico.pronosticar_serie(artefacto, serie, config, semana_elegida)
 
 resultado = dotacion.agregar_dotacion(resultado.rename(columns={"demanda_p50": "p50", "demanda_p80": "p80"}), config_dotacion)
 resultado = resultado.rename(columns={"p50": "demanda_p50", "p80": "demanda_p80"})
@@ -427,8 +491,8 @@ if fuente in DEMOS:
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric(
-    "Horas-persona sugeridas", miles(horas_semana),
-    help=f"Suma de las personas sugeridas en cada hora abierta de la semana, planificando con el {etiqueta_plan}.",
+    "Horas-persona", miles(horas_semana),
+    help=f"Horas-persona sugeridas para la semana: suma de las personas sugeridas en cada hora abierta de la semana, planificando con el {etiqueta_plan}.",
 )
 backtest_local = None if artefacto["backtest"] is None else artefacto["backtest"].query("sucursal == @sucursal")
 if backtest_local is not None and not backtest_local.empty:
@@ -440,32 +504,34 @@ if backtest_local is not None and not backtest_local.empty:
     fija_h = comparacion["fija"]["horas_persona_sugeridas"] / semanas_eval
     fijas = comparacion["personas_fijas"]
     c2.metric(
-        f"Frente a {fijas} personas fijas", f"{(plan_h - fija_h) / fija_h:+.0%}".replace("%", " %") + " horas",
+        f"Vs. {fijas} fijas", f"{(plan_h - fija_h) / fija_h:+.0%}".replace("%", " %").replace("-", "−"),
         help=(
+            "Diferencia de horas-persona frente a una dotación fija. "
             f"En las {semanas_eval} semanas de prueba, la dotación fija más chica que quedó corta en igual o "
             f"menos horas que el plan fue poner {fijas} personas siempre: {miles(fija_h)} horas-persona por "
             f"semana. El plan sugerido usó {miles(plan_h)}."
         ),
     )
     c3.metric(
-        "Horas con personal insuficiente", porcentaje(comparacion["plan"]["porcentaje_horas_con_faltante"]),
-        delta=f"con {fijas} fijas: {porcentaje(comparacion['fija']['porcentaje_horas_con_faltante'])}",
+        "Horas cortas", porcentaje(comparacion["plan"]["porcentaje_horas_con_faltante"]),
+        delta=f"{fijas} fijas: {porcentaje(comparacion['fija']['porcentaje_horas_con_faltante'])}",
         delta_color="off",
-        help="Proporción de horas de las semanas de prueba en que el plan dejó menos personas de las que hacían falta según la demanda real.",
+        delta_arrow="off",
+        help="Horas con personal insuficiente: proporción de horas de las semanas de prueba en que el plan dejó menos personas de las que hacían falta según la demanda real.",
     )
     if costo_hora > 0:
         diferencia = (fija_h - plan_h) * costo_hora
         c4.metric(
-            "Ahorro por semana" if diferencia >= 0 else "Costo adicional por semana", f"$ {miles(abs(diferencia))}",
+            "Ahorro semanal" if diferencia >= 0 else "Costo extra semanal", f"$ {miles(abs(diferencia))}",
             help=f"Diferencia de horas-persona por semana frente a {fijas} personas fijas, por el costo de una hora.",
         )
     else:
-        c4.metric("Máximo de personas a la vez", int(del_local["personas_sugeridas"].max()),
-                  help="Indica el costo de una hora de trabajo en la barra lateral para ver el ahorro en dinero.")
+        c4.metric("Pico de personas", int(del_local["personas_sugeridas"].max()),
+                  help="Máximo de personas a la vez en la semana. Indica el costo de una hora de trabajo en la barra lateral para ver el ahorro en dinero.")
 else:
-    c2.metric("Frente a una dotación fija", "—", help="Hace falta más historia para evaluar el plan con semanas de prueba.")
-    c3.metric("Horas con personal insuficiente", "—", help="Hace falta más historia para evaluar el plan con semanas de prueba.")
-    c4.metric("Máximo de personas a la vez", int(del_local["personas_sugeridas"].max()))
+    c2.metric("Vs. dotación fija", "—", help="Hace falta más historia para evaluar el plan con semanas de prueba.")
+    c3.metric("Horas cortas", "—", help="Hace falta más historia para evaluar el plan con semanas de prueba.")
+    c4.metric("Pico de personas", int(del_local["personas_sugeridas"].max()))
 
 pestana_dotacion, pestana_demanda, pestana_modelo, pestana_descargas = st.tabs(
     ["👥 Dotación sugerida", "📅 Patrón de demanda", "🎯 Precisión del modelo", "⬇️ Descargas"]
@@ -473,6 +539,29 @@ pestana_dotacion, pestana_demanda, pestana_modelo, pestana_descargas = st.tabs(
 
 # Dotación -----------------------------------------------------------------------
 with pestana_dotacion:
+    st.markdown("**Turnos sugeridos**")
+    texto_cambios = st.text_input(
+        "Hora en que empieza cada turno nuevo",
+        value=", ".join(str(h) for h in reportes.cambios_de_turno_por_defecto(del_local)),
+        help="Por ejemplo 13 para un turno de mañana y otro de tarde, o 12, 16 para tres turnos.",
+    )
+    cambios = leer_cambios_de_turno(texto_cambios)
+    turnos = reportes.dotacion_por_turno(del_local, cambios)
+    turnos["celda"] = [f"{h} · {p} {'persona' if p == 1 else 'personas'}" for h, p in zip(turnos["horario"], turnos["personas"])]
+    grilla_turnos = turnos.pivot(index=["fecha", "dia"], columns="turno", values="celda").fillna("—")
+    grilla_turnos.columns = [f"Turno {t}" for t in grilla_turnos.columns]
+    grilla_turnos = grilla_turnos.reset_index().drop(columns="fecha").rename(columns={"dia": "Día"})
+    st.dataframe(grilla_turnos, hide_index=True, width="stretch")
+    con_turnos = int(turnos["horas_persona_turno"].sum())
+    por_hora = int(turnos["horas_persona_por_hora"].sum())
+    st.caption(
+        f"Cada turno lleva las personas de su hora más exigente, así ninguna hora queda corta: "
+        f"{miles(con_turnos)} horas-persona en la semana, "
+        f"{porcentaje((con_turnos - por_hora) / por_hora) if por_hora else '0 %'} más que ajustar hora a hora "
+        f"({miles(por_hora)}). Sumar refuerzos solo en las horas pico acerca el costo al plan por hora."
+    )
+
+    st.markdown("**Resumen por día**")
     resumen = reportes.resumen_por_dia(del_local)
     st.dataframe(
         resumen.drop(columns=["sucursal"]).rename(
@@ -601,6 +690,7 @@ with pestana_modelo:
 # Descargas ----------------------------------------------------------------------
 with pestana_descargas:
     st.markdown(
+        "**`dotacion_semanal.xlsx`**: resumen por día, turnos y una hoja por día con el detalle por hora.\n\n"
         "**`dotacion_sugerida.csv`**: una fila por franja horaria abierta, con las columnas "
         "`sucursal, fecha, hora, demanda_p50, demanda_p80, personas_sugeridas, metodo`. "
         "Pensado para cargarlo en un planificador de turnos."
@@ -610,9 +700,18 @@ with pestana_descargas:
     )
     st.download_button(
         "Descargar Excel semanal",
-        excel_en_memoria(resultado, f"Dotación sugerida · semana del {semana:%d/%m/%Y}"),
+        excel_en_memoria(resultado, f"Dotación sugerida · semana del {semana:%d/%m/%Y}", cambios, cuantil),
         "dotacion_semanal.xlsx",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    st.markdown(
+        "**`mi_comercio.yaml`**: la configuración que usaste aquí (columnas, calendario, dotación y turnos). "
+        "Sirve para correr lo mismo con la línea de comandos, por ejemplo una vez por semana, "
+        "sin volver a elegir nada."
+    )
+    st.download_button(
+        "Descargar configuración", configuracion_para_descargar(cambios).encode("utf-8"),
+        "mi_comercio.yaml", "text/yaml",
     )
     st.dataframe(tabla, hide_index=True, width="stretch")
 

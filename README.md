@@ -15,6 +15,9 @@ La app web permite probarlo con dos demos o con **las ventas de tu propio comerc
 1. **Sube tus ventas** en CSV o Excel, tal como salen de la caja: una fila por venta (con o sin número de ticket) o totales por hora. Las columnas se reconocen por su nombre y se pueden corregir.
 2. **Revisa cómo se leyeron**: período, filas descartadas y por qué, y el horario detectado de cada día, antes de pronosticar.
 3. **Ajusta y descarga**: capacidad por persona o Erlang C, margen P50 o P80, y opcionalmente el costo de una hora de trabajo. Obtienes las horas-persona de la semana, la comparación con una dotación fija y el Excel y el CSV del plan.
+4. **Arma los turnos**: indica a qué hora cambia el turno y la app sugiere cuántas personas poner en cada uno, con lo que cuesta cubrir cada turno con su hora más exigente frente a ajustar hora a hora.
+
+También se puede elegir planificar una o dos semanas más adelante, y **descargar la configuración** usada (`mi_comercio.yaml`) para correr lo mismo cada semana con la línea de comandos.
 
 El archivo se procesa en memoria y no se guarda. Para que los datos no salgan de tu computadora, puedes correr la app localmente:
 
@@ -123,7 +126,7 @@ principal,2011-12-05,8,5.6,7.3,2,gradient_boosting
 principal,2011-12-05,9,7.6,9.4,2,gradient_boosting
 ```
 
-También se genera `outputs/dotacion_semanal.xlsx`, con un resumen por día y una hoja por día con el detalle por hora, para quien arma los turnos.
+También se genera `outputs/dotacion_semanal.xlsx`, con un resumen por día, una hoja por día con el detalle por hora y, si se configuran los cambios de turno, una hoja con la dotación por turno.
 
 ---
 
@@ -163,12 +166,15 @@ Los datos se descargan solos en `data/raw/` y no se suben al repositorio. Las se
 
 ### Adaptarlo a otro comercio
 
-1. Exportar las ventas a un CSV con, al menos, la fecha y hora y el número de ticket.
+La forma más simple es subir el archivo a la app, revisar cómo se leyó y descargar la configuración desde la pestaña **Descargas**. A mano:
+
+1. Exportar las ventas a CSV o Excel con, al menos, la fecha y hora de cada venta. El número de ticket hace falta solo si una venta ocupa varias filas. También sirve un archivo de totales por hora (`tipo: totales_por_hora`, con la columna `cantidad`).
 2. Copiar `configs/panaderia_edimburgo.yaml` y ajustar:
    - el mapeo de columnas;
    - el país de los feriados, por ejemplo `UY`;
    - si el comercio abre en feriados;
-   - la capacidad por persona y el método de dotación.
+   - la capacidad por persona y el método de dotación;
+   - opcionalmente, `cambios_de_turno` (por ejemplo `[13]`) para sumar la hoja de turnos al Excel.
 3. Ejecutar `python -m forecast_demanda.pipeline --config configs/mi_comercio.yaml`.
 
 ---

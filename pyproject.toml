@@ -23,7 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "jupyter", "nbconvert", "ipykernel"]
-app = ["streamlit>=1.40"]
+app = ["streamlit>=1.68"]
 
 [project.scripts]
 forecast-demanda = "forecast_demanda.cli:main"
