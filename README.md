@@ -130,6 +130,7 @@ transacciones ─► adaptador ─► formato estándar ─► serie por hora �
 - **Horario y cierres.** El horario de cada día de la semana se detecta desde los datos, o se fija en la configuración. Los días sin ventas se marcan como cerrados y no se modelan, para no enseñarle al modelo una "demanda 0" que en realidad fue un cierre.
 - **Sin fugas de información.** Se pronostica la semana completa con lo que se sabe el domingo anterior: todas las variables miran al menos 7 días atrás. Un test lo verifica.
 - **Modelo.** `HistGradientBoostingRegressor` de scikit-learn con pérdida por cuantiles (P50, P80 y P90), con el margen corregido por un ajuste conformal. Usa variables de calendario (hora, día, semana del año, mes, cercanía a Navidad y a feriados) y rezagos de 1 a 4 semanas. Las variables de feriados y fechas comerciales se suman solo si mejoran el backtesting. Los hiperparámetros no se ajustaron con las semanas de prueba.
+- **Eventos cerca del local.** En la app se cargan partidos, ferias, obras o promociones (tabla editable o CSV con `fecha, hora_inicio, hora_fin, nombre, tipo, impacto`). Si hay al menos 2 días pasados con eventos del mismo tipo, el efecto se **mide** comparando esas horas con el promedio de las 4 semanas anteriores. Si no, se aplica el impacto que indicó el usuario y la app lo muestra como **ajuste manual**. No es una variable del modelo porque un evento ocupa pocas horas y el gradient boosting no puede aprender de tan pocos casos.
 - **Elección automática.** Para cada sucursal se usa el método con menor error en el backtesting. Si el modelo no le gana a un baseline, se usa el baseline. Con poca historia se usa el promedio de 4 semanas.
 - **Dotación.** Hay dos métodos configurables:
   - `capacidad`: `personas = max(mínimo, ceil(demanda_P80 / capacidad))`;
@@ -220,6 +221,7 @@ La forma más simple es subir el archivo a la app, revisar cómo se leyó y desc
 │   ├── esquema.py           # formato estándar de entrada
 │   ├── calendario.py        # horario, feriados, días cerrados
 │   ├── fechas_especiales.py # feriados y fechas comerciales como variables
+│   ├── eventos.py           # eventos del usuario: efecto medido o ajuste manual
 │   ├── datos.py             # serie por hora
 │   ├── features.py          # calendario y rezagos
 │   ├── modelos.py           # baselines y gradient boosting por cuantiles

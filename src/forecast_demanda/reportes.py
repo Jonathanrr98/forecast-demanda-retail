@@ -25,7 +25,9 @@ def tabla_dotacion(pronostico: pd.DataFrame) -> pd.DataFrame:
     tabla["hora"] = tabla["hora"].astype(int)
     tabla[["demanda_p50", "demanda_p80"]] = tabla[["demanda_p50", "demanda_p80"]].round(1)
     tabla["personas_sugeridas"] = tabla["personas_sugeridas"].astype(int)
-    return tabla[COLUMNAS_CSV].sort_values(["sucursal", "fecha", "hora"]).reset_index(drop=True)
+    # Si hay eventos cargados en la app, se agrega una columna al final con su nombre.
+    columnas = COLUMNAS_CSV + (["evento"] if "evento" in tabla else [])
+    return tabla[columnas].sort_values(["sucursal", "fecha", "hora"]).reset_index(drop=True)
 
 
 def escribir_csv(pronostico: pd.DataFrame, ruta: str | Path) -> Path:

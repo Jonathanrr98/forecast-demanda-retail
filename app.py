@@ -22,7 +22,9 @@ import pandas as pd
 import streamlit as st
 import yaml
 
-from forecast_demanda import datos, dotacion, evaluacion, fechas_especiales, graficos, pronostico, reportes, resumen
+from forecast_demanda import (
+    datos, dotacion, evaluacion, eventos, fechas_especiales, graficos, pronostico, reportes, resumen,
+)
 from forecast_demanda.adaptadores import csv_generico
 from forecast_demanda.config import config_desde_dict
 from forecast_demanda.esquema import validar_transacciones
@@ -128,6 +130,66 @@ def armar_serie(agregado: pd.DataFrame, config_calendario: dict):
     return datos.construir_serie(agregado, config_calendario)
 
 
+@st.cache_data(show_spinner=False, ttl=TTL, max_entries=10)
+def tabla_con_variables(serie: pd.DataFrame, config_texto: str) -> pd.DataFrame:
+    """La serie con las variables del modelo, para medir el efecto de eventos pasados."""
+    return pronostico._con_features(serie, config_desde_dict(yaml.safe_load(config_texto), RAIZ))
+
+
+def editor_de_eventos() -> pd.DataFrame:
+    """Sección para cargar eventos cerca del local. Devuelve la tabla ya validada."""
+    st.caption(
+        "Partidos, recitales, ferias, obras o promociones que cambian la cantidad de clientes. Carga los de la "
+        "semana a planificar y, si puedes, también los pasados: con al menos 2 días de eventos del mismo tipo en tu "
+        "historial, la app mide su efecto en tus datos. Si no, usa el impacto que indiques, como ajuste manual."
+    )
+    subido = st.file_uploader(
+        "Subir eventos (CSV)", type=["csv"], key="eventos_csv",
+        help="Columnas: fecha, hora_inicio, hora_fin, nombre, tipo, impacto. Descarga la plantilla para ver un ejemplo.",
+    )
+    if subido is not None:
+        inicial = pd.read_csv(subido, sep=None, engine="python")
+    else:
+        inicial = pd.DataFrame({c: pd.Series(dtype="object") for c in eventos.COLUMNAS})
+    inicial = inicial.reindex(columns=eventos.COLUMNAS)
+    inicial["fecha"] = pd.to_datetime(inicial["fecha"], errors="coerce")
+    for columna in ("hora_inicio", "hora_fin"):
+        inicial[columna] = pd.to_numeric(inicial[columna], errors="coerce").astype("Int64")
+    for columna in ("nombre", "tipo", "impacto"):
+        inicial[columna] = inicial[columna].astype("object")
+    editados = st.data_editor(
+        inicial,
+        num_rows="dynamic",
+        width="stretch",
+        hide_index=True,
+        key=f"editor_eventos_{subido.file_id if subido is not None else 'vacio'}",
+        column_config={
+            "fecha": st.column_config.DateColumn("Fecha", format="DD/MM/YYYY", required=True),
+            "hora_inicio": st.column_config.NumberColumn("Desde (h)", min_value=0, max_value=23, step=1,
+                                                         help="Hora de inicio, por ejemplo 18."),
+            "hora_fin": st.column_config.NumberColumn("Hasta (h)", min_value=1, max_value=24, step=1,
+                                                      help="Hora de fin, por ejemplo 21 (afecta 18, 19 y 20 h)."),
+            "nombre": st.column_config.TextColumn("Nombre", help="Por ejemplo: Clásico en el estadio."),
+            "tipo": st.column_config.SelectboxColumn("Tipo", options=list(eventos.TIPOS), default="otro"),
+            "impacto": st.column_config.SelectboxColumn(
+                "Impacto (opcional)",
+                options=list(eventos.IMPACTOS) + ["+10 %", "+20 %", "+30 %", "+50 %", "-10 %", "-20 %", "-30 %", "-50 %"],
+                help="Cuánto esperas que cambie la cantidad de clientes. Solo se usa si no hay eventos parecidos en "
+                "tu historial para medirlo. Por ejemplo, 'algo más' suma un 15 %.",
+            ),
+        },
+    )
+    st.download_button(
+        "Descargar plantilla de eventos (CSV)", eventos.PLANTILLA.to_csv(index=False).encode("utf-8"),
+        "plantilla_eventos.csv", "text/csv",
+    )
+    try:
+        return eventos.normalizar(editados)
+    except ValueError as error:
+        st.error(str(error))
+        return eventos.normalizar(None)
+
+
 @st.cache_resource(show_spinner=False, ttl=TTL, max_entries=10)
 def entrenar(_serie: pd.DataFrame, _horarios: dict, clave: str, config_texto: str) -> dict:
     """Backtesting y entrenamiento. `clave` y `config_texto` identifican la caché."""
@@ -190,6 +252,13 @@ def grilla_personas(plan: pd.DataFrame, etiquetas: dict | None = None):
     maximo = max(float(np.nanmax(grilla.to_numpy(dtype=float))), 1.0)
     # Se muestran textos (vacío si está cerrado) y se colorea con los números.
     textos = grilla.map(lambda v: "" if pd.isna(v) else f"{v:.0f}")
+    if "evento" in plan and plan["evento"].astype(bool).any():
+        # Las horas con un evento llevan su ícono al lado del número (por ejemplo "3 ⚽").
+        iconos_hora = plan[plan["evento"].astype(bool)].assign(icono=lambda t: t["evento"].str.split(" ").str[0])
+        iconos_hora = iconos_hora.pivot_table(index="fecha", columns="hora", values="icono", aggfunc="first")
+        iconos_hora = iconos_hora.reindex(index=dias, columns=horas)
+        iconos_hora.index, iconos_hora.columns = textos.index, textos.columns
+        textos = textos.where(iconos_hora.isna(), textos + " " + iconos_hora.fillna(""))
     return textos.style.background_gradient(
         cmap=mapa, gmap=grilla.fillna(0).to_numpy(), vmin=0, vmax=maximo, axis=None, text_color_threshold=0.45
     ).map(lambda v: f"background-color: {graficos.FONDO_VACIO}" if v == "" else "")
@@ -585,8 +654,23 @@ if fin_datos >= semana_elegida and fuente not in DEMOS:
         f"Tus datos llegan hasta el {fin_datos:%d/%m/%Y}, dentro de esta semana. Como en la prueba con "
         "semanas pasadas, el pronóstico usa solo lo registrado hasta el domingo anterior."
     )
+with st.expander("📌 Eventos cerca del local (opcional)"):
+    tabla_eventos = editor_de_eventos()
 with st.spinner("Pronosticando la semana..."):
     resultado = pronostico.pronosticar_serie(artefacto, serie, config, semana_elegida)
+
+# Ajuste por eventos: medido en el historial o manual (ver eventos.py).
+ajustes_eventos = {}
+if not tabla_eventos.empty:
+    con_variables = tabla_con_variables(serie, yaml.safe_dump(config_modelo, allow_unicode=True))
+    columnas_demanda = [c for c in ("demanda_p50", "demanda_p80", "p90") if c in resultado]
+    partes = []
+    for sucursal_evento, del_local_resultado in resultado.groupby("sucursal"):
+        ajustes_eventos[sucursal_evento] = eventos.ajustes_de_la_semana(
+            tabla_eventos, con_variables[con_variables["sucursal"] == sucursal_evento], semana_elegida
+        )
+        partes.append(eventos.aplicar(del_local_resultado, ajustes_eventos[sucursal_evento], columnas_demanda))
+    resultado = pd.concat(partes, ignore_index=True)
 
 resultado = dotacion.agregar_dotacion(resultado.rename(columns={"demanda_p50": "p50", "demanda_p80": "p80"}), config_dotacion)
 resultado = resultado.rename(columns={"p50": "demanda_p50", "p80": "demanda_p80"})
@@ -620,12 +704,19 @@ horas_semana = int(del_local["personas_sugeridas"].sum())
 # --- Resumen y tarjetas ----------------------------------------------------------
 st.subheader(f"Tu plan para la semana del {semana:%d/%m/%Y}")
 etiquetas = fechas_especiales.etiquetas_semana(semana, config)
+etiquetas_con_eventos = {k: list(v) for k, v in etiquetas.items()}
+if ajustes_eventos.get(sucursal) is not None:
+    for _, evento in ajustes_eventos[sucursal].iterrows():
+        etiquetas_con_eventos.setdefault(evento["fecha"], []).append(f"{eventos.TIPOS.get(evento['tipo'], '📌')} {evento['nombre']}")
 decision_fechas = (artefacto.get("fechas_especiales") or {}).get(sucursal, {})
 with st.container(border=True):
     st.markdown(" ".join(resumen.resumen_de_la_semana(del_local, nombre_demanda)))
     frase_fechas = resumen.frase_fechas_especiales(etiquetas, decision_fechas.get("usadas"))
     if frase_fechas:
         st.markdown(frase_fechas)
+    ajustes_local = ajustes_eventos.get(sucursal)
+    if ajustes_local is not None and not ajustes_local.empty:
+        st.markdown("\n".join(f"- {eventos.frase(e, nombre_demanda, graficos.NOMBRES_DIA)}" for _, e in ajustes_local.iterrows()))
 
 c1, c2, c3, c4 = st.container(key="tarjetas").columns(4)
 c1.metric(
@@ -703,8 +794,12 @@ with pestana_plan:
         f"- Las personas se calculan con el **{nombre_plan}**. Puedes cambiarlo en la barra lateral."
     )
     st.markdown(f"**Personas sugeridas por hora · semana del {semana:%d/%m/%Y}**")
-    st.dataframe(grilla_personas(del_local, etiquetas), width="stretch", height=7 * 35 + 38)
-    st.caption("Cada celda es una hora: cuanto más oscura, más personas. Vacía: el local está cerrado.")
+    st.dataframe(
+        grilla_personas(del_local, etiquetas_con_eventos), width="stretch", height=7 * 35 + 38,
+        column_config={"_index": st.column_config.Column(width="medium" if etiquetas_con_eventos else "small")},
+    )
+    st.caption("Cada celda es una hora: cuanto más oscura, más personas. Vacía: el local está cerrado. "
+               "Los íconos marcan feriados, fechas comerciales y eventos (el detalle está en el resumen de arriba).")
 
     st.markdown("**Turnos sugeridos**")
     texto_cambios = st.text_input(
@@ -958,7 +1053,7 @@ with pestana_descargas:
         vista_tabla.rename(columns={
             "sucursal": "Sucursal", "fecha": "Fecha", "hora": "Hora",
             "demanda_p50": f"{Nombre} esperados", "demanda_p80": f"{Nombre} con margen",
-            "personas_sugeridas": "Personas", "metodo": "Método",
+            "personas_sugeridas": "Personas", "metodo": "Método", "evento": "Evento",
         }),
         hide_index=True,
         width="stretch",
