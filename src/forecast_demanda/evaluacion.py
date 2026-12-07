@@ -83,3 +83,17 @@ def tabla_metricas(resultados: pd.DataFrame, metodos: list[str] = METODOS, cuant
 def elegir_metodo(metricas: pd.DataFrame) -> str:
     """El método con menor WAPE. Si el modelo no le gana a un baseline, gana el baseline."""
     return str(metricas["WAPE"].idxmin())
+
+
+def wape_por_semana(resultados: pd.DataFrame, metodos: list[str] = METODOS) -> pd.DataFrame:
+    """WAPE de cada método en cada semana de prueba."""
+    return resultados.groupby("semana").apply(
+        lambda g: pd.Series({m: wape(g["real"], g[f"{m}_p50"]) for m in metodos}),
+        include_groups=False,
+    )
+
+
+def semana_mediana(resultados: pd.DataFrame, metodo: str) -> pd.Timestamp:
+    """La semana con el error mediano del método: ni la mejor ni la peor."""
+    errores = wape_por_semana(resultados, [metodo])[metodo].sort_values()
+    return pd.Timestamp(errores.index[len(errores) // 2])

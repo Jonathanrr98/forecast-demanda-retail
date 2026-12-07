@@ -204,6 +204,7 @@ def dotacion_dia(dia: pd.DataFrame, titulo: str = "", ruta=None):
     _subtitulo(arriba, "Arriba: pedidos esperados. Abajo: personas sugeridas, calculadas con el P80")
     arriba.legend(loc="upper right", ncol=2)
     arriba.grid(axis="x", visible=False)
+    arriba.tick_params(axis="x", length=0)
 
     barras = abajo.bar(horas, dia["personas_sugeridas"], width=0.6, color=NARANJA)
     abajo.bar_label(barras, padding=2, color=TINTA, fontsize=10)

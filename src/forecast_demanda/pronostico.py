@@ -1,0 +1,131 @@
+"""Uso semanal: entrenar una vez y pronosticar cada semana.
+
+- `entrenar` evalúa los métodos con backtesting, elige el mejor para cada
+  sucursal y lo guarda ya entrenado con toda la historia.
+- `pronosticar` carga lo guardado y pronostica una semana, sin reentrenar.
+"""
+
+from datetime import datetime
+from pathlib import Path
+
+import joblib
+import pandas as pd
+
+from forecast_demanda import calendario, datos, dotacion, evaluacion, features
+from forecast_demanda.adaptadores import cargar_transacciones
+from forecast_demanda.config import ruta_proyecto
+from forecast_demanda.modelos import crear_metodo
+
+
+def preparar_serie(config: dict) -> tuple[pd.DataFrame, dict]:
+    """Carga las transacciones y arma la serie horaria con su horario."""
+    transacciones = cargar_transacciones(config)
+    return datos.construir_serie(datos.agregar_por_hora(transacciones), config["calendario"])
+
+
+def _ruta_modelo(config: dict) -> Path:
+    carpeta = ruta_proyecto(config, config["salidas"]["carpeta_modelos"])
+    return carpeta / f"{config['id']}.joblib"
+
+
+def entrenar(config: dict) -> dict:
+    """Evalúa, elige y entrena el método de cada sucursal; lo guarda en disco.
+
+    Devuelve el artefacto guardado (métodos, horarios, métricas y backtest).
+    """
+    serie, horarios = preparar_serie(config)
+    tabla = features.agregar_features(serie, config["demanda"]["variable"])
+    config_modelo = config["modelo"]
+
+    metodos, metricas, backtests = {}, {}, []
+    for sucursal, del_local in tabla.groupby("sucursal"):
+        modelables = del_local[features.filas_modelables(del_local)]
+        semanas_historia = modelables["semana"].nunique()
+
+        if semanas_historia < config_modelo["semanas_historia_minima"] + config_modelo["semanas_prueba"]:
+            # Poca historia para evaluar y entrenar un modelo: se usa el
+            # baseline más robusto, sin backtesting.
+            elegido = "promedio_4sem"
+            print(f"[{sucursal}] {semanas_historia} semanas de historia: se usa {elegido}.")
+        else:
+            resultado = evaluacion.backtest(del_local, config_modelo)
+            metricas[sucursal] = evaluacion.tabla_metricas(resultado)
+            backtests.append(resultado)
+            elegido = evaluacion.elegir_metodo(metricas[sucursal])
+            print(f"[{sucursal}] métricas de backtesting:\n{metricas[sucursal].round(3)}")
+            print(f"[{sucursal}] método elegido: {elegido}")
+
+        metodo = crear_metodo(elegido, config_modelo["cuantiles"], config_modelo["semilla"])
+        metodos[sucursal] = metodo.fit(modelables)
+
+    artefacto = {
+        "config_id": config["id"],
+        "entrenado_el": datetime.now().isoformat(timespec="seconds"),
+        "ultima_fecha_datos": serie["fecha_hora"].max(),
+        "metodos": metodos,
+        "horarios": horarios,
+        "metricas": metricas,
+    }
+    ruta = _ruta_modelo(config)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(artefacto, ruta)
+    artefacto["backtest"] = pd.concat(backtests, ignore_index=True) if backtests else None
+    return artefacto
+
+
+def semana_por_defecto(serie: pd.DataFrame) -> pd.Timestamp:
+    """El lunes siguiente a la última semana completa de datos."""
+    tabla = serie.assign(semana=features.inicio_semana(serie["fecha_hora"]))
+    ultima_completa = evaluacion.semanas_prueba(tabla, 1)[0]
+    return ultima_completa + pd.Timedelta(days=7)
+
+
+def _grilla_futura(sucursal: str, semana: pd.Timestamp, horario: dict, config: dict) -> pd.DataFrame:
+    """Horas de la semana a pronosticar, con su calendario (sin demanda)."""
+    grilla = pd.DataFrame({"fecha_hora": pd.date_range(semana, periods=features.HORAS_SEMANA, freq="h")})
+    grilla["sucursal"] = sucursal
+    cal = config["calendario"]
+    fechas_feriado = calendario.feriados(cal.get("pais_feriados"), [semana.year, semana.year + 1])
+    grilla = calendario.marcar_calendario(grilla, horario, fechas_feriado, cal.get("dias_cerrados"))
+    grilla["abierto"] = grilla["en_horario"] & ~grilla["cerrado"]
+    return grilla
+
+
+def pronosticar(config: dict, semana: str | pd.Timestamp | None = None) -> pd.DataFrame:
+    """Pronostica una semana completa con los métodos guardados.
+
+    Devuelve una fila por hora abierta con demanda_p50, demanda_p80,
+    personas_sugeridas y el método usado.
+    """
+    artefacto = joblib.load(_ruta_modelo(config))
+    serie, _ = preparar_serie(config)
+    semana = semana_por_defecto(serie) if semana is None else pd.Timestamp(semana)
+    if semana.day_of_week != 0:
+        raise ValueError(f"La semana debe empezar un lunes; {semana:%Y-%m-%d} no lo es.")
+
+    salidas = []
+    for sucursal, metodo in artefacto["metodos"].items():
+        historia = serie[(serie["sucursal"] == sucursal) & (serie["fecha_hora"] < semana)]
+        futura = _grilla_futura(sucursal, semana, artefacto["horarios"][sucursal], config)
+        # Si entre el final de los datos y la semana pedida faltan horas, se
+        # completan como desconocidas para que los rezagos queden alineados.
+        rango = pd.DataFrame({"fecha_hora": pd.date_range(historia["fecha_hora"].min(), semana - pd.Timedelta(hours=1), freq="h")})
+        historia = rango.merge(historia, on="fecha_hora", how="left")
+        historia["sucursal"] = sucursal
+        historia["abierto"] = historia["abierto"].astype("boolean").fillna(False).astype(bool)
+        historia["cerrado"] = historia["cerrado"].astype("boolean").fillna(False).astype(bool)
+        historia["fecha"] = historia["fecha_hora"].dt.normalize()
+
+        tabla = features.agregar_features(pd.concat([historia, futura], ignore_index=True), config["demanda"]["variable"])
+        a_pronosticar = tabla[(tabla["semana"] == semana) & tabla["abierto"]]
+        pronostico = metodo.predict(a_pronosticar)
+        pronostico = dotacion.agregar_dotacion(pronostico, config["dotacion"])
+        pronostico["sucursal"] = sucursal
+        pronostico["fecha_hora"] = a_pronosticar["fecha_hora"]
+        pronostico["metodo"] = getattr(metodo, "nombre", "")
+        salidas.append(pronostico)
+
+    resultado = pd.concat(salidas, ignore_index=True)
+    resultado["fecha"] = resultado["fecha_hora"].dt.normalize()
+    resultado["hora"] = resultado["fecha_hora"].dt.hour
+    return resultado.rename(columns={"p50": "demanda_p50", "p80": "demanda_p80"})
