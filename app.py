@@ -22,7 +22,7 @@ import pandas as pd
 import streamlit as st
 import yaml
 
-from forecast_demanda import datos, dotacion, evaluacion, graficos, pronostico, reportes, resumen
+from forecast_demanda import datos, dotacion, evaluacion, fechas_especiales, graficos, pronostico, reportes, resumen
 from forecast_demanda.adaptadores import csv_generico
 from forecast_demanda.config import config_desde_dict
 from forecast_demanda.esquema import validar_transacciones
@@ -48,6 +48,15 @@ POR_HORA = "Totales por hora"
 CADA_FILA = "(cada fila es una venta)"
 TTL = 3600  # segundos que se guardan en memoria los datos subidos
 NINGUNA = "(ninguna)"
+PAISES = {
+    "UY": "Uruguay", "AR": "Argentina", "BR": "Brasil", "CL": "Chile", "CO": "Colombia", "EC": "Ecuador",
+    "ES": "España", "MX": "México", "PE": "Perú", "PY": "Paraguay", "GB": "Reino Unido", "US": "Estados Unidos",
+}
+USAR_FECHAS = {
+    "auto": "Solo si mejoran el pronóstico (recomendado)",
+    True: "Siempre",
+    False: "Nunca",
+}
 
 st.set_page_config(page_title="Pronóstico de demanda y dotación", page_icon="📊", layout="wide")
 # En el celular: título más chico y las tarjetas de a dos, en lugar de una debajo de otra.
@@ -161,7 +170,7 @@ def tabla_horario(horario: dict) -> pd.DataFrame:
     return pd.DataFrame(filas)
 
 
-def grilla_personas(plan: pd.DataFrame):
+def grilla_personas(plan: pd.DataFrame, etiquetas: dict | None = None):
     """Tabla día × hora con las personas sugeridas, coloreada como un mapa de calor.
 
     Va como tabla y no como imagen para que se lea bien en el celular (se
@@ -173,7 +182,9 @@ def grilla_personas(plan: pd.DataFrame):
     horas = list(range(int(plan["hora"].min()), int(plan["hora"].max()) + 1))
     grilla = plan.pivot_table(index="fecha", columns="hora", values="personas_sugeridas", aggfunc="max")
     grilla = grilla.reindex(index=dias, columns=horas)
-    grilla.index = [f"{graficos.NOMBRES_DIA[d.day_of_week][:3]} {d:%d/%m}" for d in dias]
+    # Los días con fechas especiales llevan su ícono (por ejemplo "Jue 01/01 🎉").
+    iconos = {d: " ".join(dict.fromkeys(m.split(" ")[0] for m in marcas)) for d, marcas in (etiquetas or {}).items()}
+    grilla.index = [f"{graficos.NOMBRES_DIA[d.day_of_week][:3]} {d:%d/%m} {iconos.get(d, '')}".strip() for d in dias]
     grilla.columns = [f"{h} h" for h in horas]
     mapa = LinearSegmentedColormap.from_list("naranjas", graficos.RAMPA_NARANJA)
     maximo = max(float(np.nanmax(grilla.to_numpy(dtype=float))), 1.0)
@@ -203,7 +214,8 @@ def configuracion_para_descargar(cambios: list[int]) -> str:
     dotacion_yaml = {**config_dotacion, "cuantil": float(cuantil), "cambios_de_turno": cambios}
     if fuente in DEMOS:
         propia = leer_config_demo(DEMOS[fuente])
-        propia = {**propia, "dotacion": dotacion_yaml}
+        propia = {**propia, "dotacion": dotacion_yaml, "fechas_especiales": config_base["fechas_especiales"]}
+        propia["calendario"] = {**propia.get("calendario", {}), **config_base["calendario"]}
         propia.setdefault("modelo", {})["semanas_prueba"] = semanas_prueba
     else:
         columnas_yaml = dict(columnas)
@@ -217,6 +229,7 @@ def configuracion_para_descargar(cambios: list[int]) -> str:
                 "columnas": columnas_yaml,
             },
             "calendario": {k: config_base["calendario"][k] for k in ("pais_feriados", "cierra_en_feriados")},
+            "fechas_especiales": config_base["fechas_especiales"],
             "demanda": {"nombre": nombre_demanda},
             "modelo": {"semanas_prueba": semanas_prueba},
             "dotacion": dotacion_yaml,
@@ -331,16 +344,41 @@ else:
             agregado = None
         clave_datos = f"archivo-{hash(contenido)}-{tipo}-{columnas}-{formato_fecha}"
 
-    with st.sidebar.expander("Calendario", expanded=True):
-        config_base["calendario"]["pais_feriados"] = st.text_input(
-            "País para feriados (código ISO)", value="UY",
-            help="Código de dos letras: UY Uruguay, AR Argentina, CL Chile, MX México, ES España.",
-        )
-        config_base["calendario"]["cierra_en_feriados"] = st.checkbox(
-            "El comercio cierra en feriados", value=True,
-            help="Márcalo si el local no abre en feriados. Si abre algunos, desmárcalo: los días sin ventas "
-            "se detectan como cerrados igual.",
-        )
+with st.sidebar.expander("Calendario y fechas especiales", expanded=fuente not in DEMOS):
+    calendario_base = config_base.setdefault("calendario", {})
+    pais_inicial = calendario_base.get("pais_feriados") or "UY"
+    pais = st.selectbox(
+        "País para feriados", list(PAISES), index=indice(list(PAISES), pais_inicial),
+        format_func=lambda c: f"{PAISES[c]} ({c})",
+        help="Se usan los feriados oficiales de ese país. Por ejemplo, Uruguay marca el 1 de mayo y el 25 de agosto.",
+    )
+    if pais != pais_inicial:
+        calendario_base.pop("subdivision_feriados", None)
+    calendario_base["pais_feriados"] = pais
+    calendario_base["cierra_en_feriados"] = st.checkbox(
+        "El comercio cierra en feriados", value=calendario_base.get("cierra_en_feriados", True),
+        help="Márcalo si el local no abre en feriados. Si abre algunos, desmárcalo: los días sin ventas "
+        "se detectan como cerrados igual.",
+    )
+    sugeridas = fechas_especiales.opciones(None, pais)["comerciales"]
+    comerciales = st.multiselect(
+        "Fechas comerciales", fechas_especiales.VARIABLES_COMERCIALES, default=sugeridas,
+        format_func=lambda v: fechas_especiales.ETIQUETAS[v],
+        help="Fechas del año en que mucha gente compra distinto. Por ejemplo, la semana previa a Navidad o los "
+        "días en que se cobra el sueldo. Vienen marcadas las habituales del país.",
+    )
+    dias_cobro = st.slider(
+        "Días de cobro del mes", 1, 31, (1, 5),
+        help="Los días del mes en que la mayoría de tus clientes cobra el sueldo. Por ejemplo, del 1 al 5.",
+    ) if "dia_cobro" in comerciales else (1, 5)
+    usar_fechas = st.radio(
+        "Usar feriados y fechas comerciales en el pronóstico", list(USAR_FECHAS), format_func=USAR_FECHAS.get,
+        help="Con la opción recomendada, la app prueba el pronóstico con y sin estas fechas en tus semanas "
+        "pasadas y las usa solo si se equivoca menos. Siempre se marcan en el plan para que las revises.",
+    )
+    config_base["fechas_especiales"] = {
+        "usar": usar_fechas, "comerciales": comerciales, "dias_cobro": list(dias_cobro),
+    }
 
 with st.sidebar.expander("Personal", expanded=True):
     actual = {**config_desde_dict({}, RAIZ)["dotacion"], **config_base.get("dotacion", {})}
@@ -522,7 +560,7 @@ if semanas_totales < 6:
     st.error(f"Los datos cubren {semanas_totales:.1f} semanas: hacen falta al menos 6 para pronosticar.")
     st.stop()
 
-config_modelo = {k: config[k] for k in ("calendario", "demanda", "modelo")}
+config_modelo = {k: config[k] for k in ("calendario", "demanda", "modelo", "fechas_especiales")}
 with st.spinner("Probando el pronóstico con semanas pasadas (puede tardar unos segundos)..."):
     try:
         artefacto = entrenar(serie, horarios, clave_datos, yaml.safe_dump(config_modelo, allow_unicode=True))
@@ -581,8 +619,13 @@ horas_semana = int(del_local["personas_sugeridas"].sum())
 
 # --- Resumen y tarjetas ----------------------------------------------------------
 st.subheader(f"Tu plan para la semana del {semana:%d/%m/%Y}")
+etiquetas = fechas_especiales.etiquetas_semana(semana, config)
+decision_fechas = (artefacto.get("fechas_especiales") or {}).get(sucursal, {})
 with st.container(border=True):
     st.markdown(" ".join(resumen.resumen_de_la_semana(del_local, nombre_demanda)))
+    frase_fechas = resumen.frase_fechas_especiales(etiquetas, decision_fechas.get("usadas"))
+    if frase_fechas:
+        st.markdown(frase_fechas)
 
 c1, c2, c3, c4 = st.container(key="tarjetas").columns(4)
 c1.metric(
@@ -660,7 +703,7 @@ with pestana_plan:
         f"- Las personas se calculan con el **{nombre_plan}**. Puedes cambiarlo en la barra lateral."
     )
     st.markdown(f"**Personas sugeridas por hora · semana del {semana:%d/%m/%Y}**")
-    st.dataframe(grilla_personas(del_local), width="stretch", height=7 * 35 + 38)
+    st.dataframe(grilla_personas(del_local, etiquetas), width="stretch", height=7 * 35 + 38)
     st.caption("Cada celda es una hora: cuanto más oscura, más personas. Vacía: el local está cerrado.")
 
     st.markdown("**Turnos sugeridos**")
@@ -838,6 +881,16 @@ with pestana_modelo:
                 }),
                 hide_index=True,
                 width="stretch",
+            )
+        if "error_sin" in decision_fechas:
+            st.markdown("**Feriados y fechas comerciales**")
+            st.caption(
+                f"Se probó el modelo con y sin estas fechas en las mismas semanas. Sin ellas se equivocó en un "
+                f"{decision_fechas['error_sin']:.1%} y con ellas en un {decision_fechas['error_con']:.1%}. "
+                .replace("%", " %").replace(".", ",", 2)
+                + ("Como mejoran el pronóstico, se usan." if decision_fechas["usadas"] else
+                   "Como no lo mejoran de forma clara (hace falta al menos 0,2 puntos menos), no se usan: así el "
+                   "modelo no aprende algo que fue casualidad. Igual se marcan en el plan.")
             )
         semanas = sorted(backtest_local["semana"].unique())
         mediana = evaluacion.semana_mediana(backtest_local, metodo_elegido)

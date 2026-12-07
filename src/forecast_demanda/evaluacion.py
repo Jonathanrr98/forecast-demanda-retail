@@ -46,7 +46,9 @@ def semanas_prueba(datos: pd.DataFrame, cantidad: int) -> list[pd.Timestamp]:
     return [pd.Timestamp(s) for s in completas[-cantidad:]]
 
 
-def backtest(datos: pd.DataFrame, config_modelo: dict, metodos: list[str] = METODOS) -> pd.DataFrame:
+def backtest(
+    datos: pd.DataFrame, config_modelo: dict, metodos: list[str] = METODOS, columnas: list[str] | None = None
+) -> pd.DataFrame:
     """Simula el uso real: cada domingo se entrena con el pasado y se pronostica
     la semana siguiente completa. Se repite para cada semana de prueba.
 
@@ -64,7 +66,7 @@ def backtest(datos: pd.DataFrame, config_modelo: dict, metodos: list[str] = METO
         salida = prueba[["sucursal", "fecha_hora", "semana", "fecha", "hora", "dia_semana", "y"]].copy()
         salida = salida.rename(columns={"y": "real"})
         for nombre in metodos:
-            metodo = crear_metodo(nombre, cuantiles, config_modelo["semilla"]).fit(entrenamiento)
+            metodo = crear_metodo(nombre, cuantiles, config_modelo["semilla"], columnas).fit(entrenamiento)
             predicho = metodo.predict(prueba)
             for columna in predicho.columns:
                 salida[f"{nombre}_{columna}"] = predicho[columna]

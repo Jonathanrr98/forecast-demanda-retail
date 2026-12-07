@@ -70,6 +70,8 @@ def ejecutar(ruta_config: str, semana: str | None = None) -> dict:
         metricas.round(4).to_csv(salidas / f"metricas_backtest_{sucursal}.csv")
     if artefacto.get("calibracion") is not None:
         artefacto["calibracion"].round(4).to_csv(salidas / "calibracion_cuantiles.csv", index=False)
+    for sucursal, decision in artefacto.get("fechas_especiales", {}).items():
+        print(f"   [{sucursal}] fechas especiales: {'se usan' if decision['usadas'] else 'no se usan'} ({decision['motivo']})")
 
     print("2/3 Pronóstico y dotación")
     resultado = pronostico.pronosticar(config, semana)

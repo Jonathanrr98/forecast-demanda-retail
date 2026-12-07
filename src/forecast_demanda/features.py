@@ -9,6 +9,8 @@ semanas que ya terminaron.
 import numpy as np
 import pandas as pd
 
+from forecast_demanda import fechas_especiales
+
 HORAS_SEMANA = 168
 
 FEATURES = [
@@ -26,13 +28,34 @@ FEATURES = [
 ]
 
 
+def columnas_modelo(config: dict) -> list[str]:
+    """Variables que usa el modelo según la configuración del comercio.
+
+    Sin fechas especiales activas queda el modelo original, que solo marcaba
+    los días junto a un cierre (`feriado_cerca`). Con ellas, esa variable se
+    reemplaza por feriado, víspera y día posterior, más las fechas comerciales.
+    """
+    activas = fechas_especiales.variables_activas(
+        config.get("fechas_especiales"), config["calendario"].get("pais_feriados")
+    )
+    if not activas:
+        return list(FEATURES)
+    return [c for c in FEATURES if c != "feriado_cerca"] + activas
+
+
 def inicio_semana(fechas: pd.Series) -> pd.Series:
     """Lunes 00:00 de la semana de cada fecha."""
     dia = fechas.dt.normalize()
     return dia - pd.to_timedelta(dia.dt.day_of_week, unit="D")
 
 
-def agregar_features(serie: pd.DataFrame, variable: str = "tickets") -> pd.DataFrame:
+def agregar_features(
+    serie: pd.DataFrame,
+    variable: str = "tickets",
+    config_fechas: dict | None = None,
+    pais: str | None = None,
+    subdivision: str | None = None,
+) -> pd.DataFrame:
     """Agrega la columna objetivo `y` y las variables del modelo.
 
     `serie` debe tener todas las horas seguidas de cada sucursal (también las
@@ -74,7 +97,7 @@ def agregar_features(serie: pd.DataFrame, variable: str = "tickets") -> pd.DataF
         (datos["fecha"] - pd.Timedelta(days=1)).isin(feriados)
         | (datos["fecha"] + pd.Timedelta(days=1)).isin(feriados)
     ).astype(int)
-    return datos
+    return fechas_especiales.marcar(datos, config_fechas, pais, subdivision)
 
 
 def filas_modelables(datos: pd.DataFrame) -> pd.Series:

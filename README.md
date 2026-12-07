@@ -54,6 +54,19 @@ Los cuantiles superiores se corrigen con un **ajuste conformal simple**: se mide
 
 La corrección no cambia el P50, así que el error del pronóstico (WAPE) es el mismo.
 
+### Feriados y fechas comerciales: se probaron y no mejoran
+
+Se agregaron como variables del modelo los feriados (el día, la víspera y el día posterior) y fechas comerciales configurables: días de cobro, la semana previa a Navidad y a Reyes, el Día de la Madre y del Padre, el inicio de clases y el aguinaldo. Para que entraran varios feriados, se compararon en una prueba más larga (`scripts/comparar_fechas_especiales.py`):
+
+| WAPE del P50 | sin fechas especiales | con feriados | con feriados y fechas comerciales |
+|---|---:|---:|---:|
+| Tienda online, 51 semanas | **35,9 %** | 36,0 % | 36,0 % |
+| ↳ solo feriados y días cercanos (107 h) | **49,0 %** | 49,8 % | 50,3 % |
+| Panadería, 16 semanas | **38,0 %** | 38,0 % | 38,1 % |
+| ↳ solo feriados y días cercanos (60 h) | 51,7 % | 51,0 % | **50,6 %** |
+
+**No mejoran de forma clara.** La tienda online cierra en los feriados (ya se trataban como días cerrados) y la panadería tiene pocos en el período. Por eso el sistema **las prueba en cada comercio y las usa solo si bajan el error al menos 0,2 puntos** (`fechas_especiales.usar: auto`). En las dos demos quedan fuera. En un comercio con más feriados abiertos, como en Uruguay, el resultado puede ser otro. Igual se marcan en el plan (por ejemplo, "🎉 Feriado el viernes 14/04"), para que quien arma los turnos revise esos días.
+
 ![Demanda real frente al pronóstico](reports/figures/02_real_vs_pronostico.png)
 
 *Se muestra la semana con el error mediano, no la mejor.*
@@ -116,7 +129,7 @@ transacciones ─► adaptador ─► formato estándar ─► serie por hora �
 - **Adaptadores.** Cada fuente se convierte a un formato estándar con las columnas `fecha_hora`, `ticket_id`, y opcionalmente `unidades` y `sucursal`. Hay un adaptador para UCI y uno **genérico para CSV o Parquet**, que se configura con un mapeo de columnas. Este último es el que usaría la exportación de la caja de un comercio real.
 - **Horario y cierres.** El horario de cada día de la semana se detecta desde los datos, o se fija en la configuración. Los días sin ventas se marcan como cerrados y no se modelan, para no enseñarle al modelo una "demanda 0" que en realidad fue un cierre.
 - **Sin fugas de información.** Se pronostica la semana completa con lo que se sabe el domingo anterior: todas las variables miran al menos 7 días atrás. Un test lo verifica.
-- **Modelo.** `HistGradientBoostingRegressor` de scikit-learn con pérdida por cuantiles (P50, P80 y P90), con el margen corregido por un ajuste conformal. Usa variables de calendario (hora, día, semana del año, mes, cercanía a Navidad y a feriados) y rezagos de 1 a 4 semanas. Los hiperparámetros no se ajustaron con las semanas de prueba.
+- **Modelo.** `HistGradientBoostingRegressor` de scikit-learn con pérdida por cuantiles (P50, P80 y P90), con el margen corregido por un ajuste conformal. Usa variables de calendario (hora, día, semana del año, mes, cercanía a Navidad y a feriados) y rezagos de 1 a 4 semanas. Las variables de feriados y fechas comerciales se suman solo si mejoran el backtesting. Los hiperparámetros no se ajustaron con las semanas de prueba.
 - **Elección automática.** Para cada sucursal se usa el método con menor error en el backtesting. Si el modelo no le gana a un baseline, se usa el baseline. Con poca historia se usa el promedio de 4 semanas.
 - **Dotación.** Hay dos métodos configurables:
   - `capacidad`: `personas = max(mínimo, ceil(demanda_P80 / capacidad))`;
@@ -188,6 +201,7 @@ La forma más simple es subir el archivo a la app, revisar cómo se leyó y desc
 2. Copiar `configs/panaderia_edimburgo.yaml` y ajustar:
    - el mapeo de columnas;
    - el país de los feriados, por ejemplo `UY`;
+   - las fechas comerciales (`fechas_especiales`), por ejemplo los días de cobro;
    - si el comercio abre en feriados;
    - la capacidad por persona y el método de dotación;
    - opcionalmente, `cambios_de_turno` (por ejemplo `[13]`) para sumar la hoja de turnos al Excel.
@@ -205,10 +219,13 @@ La forma más simple es subir el archivo a la app, revisar cómo se leyó y desc
 │   ├── adaptadores/         # uci.py, csv_generico.py
 │   ├── esquema.py           # formato estándar de entrada
 │   ├── calendario.py        # horario, feriados, días cerrados
+│   ├── fechas_especiales.py # feriados y fechas comerciales como variables
 │   ├── datos.py             # serie por hora
 │   ├── features.py          # calendario y rezagos
 │   ├── modelos.py           # baselines y gradient boosting por cuantiles
 │   ├── evaluacion.py        # backtesting y métricas
+│   ├── calibracion.py       # corrección conformal del P80 y el P90
+│   ├── resumen.py           # frases en lenguaje simple
 │   ├── dotacion.py          # capacidad, Erlang C, costo de equivocarse
 │   ├── pronostico.py        # entrenar y pronosticar
 │   ├── reportes.py          # CSV y Excel

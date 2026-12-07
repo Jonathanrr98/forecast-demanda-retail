@@ -82,3 +82,44 @@ def frase_intercambio(horas_plan: float, horas_fija: float, corto_plan: float, c
     else:
         cola = f", con las mismas horas cortas de personal ({corto_plan:.0%})."
     return inicio + cola.replace("%", " %")
+
+
+def _dia(fecha: pd.Timestamp) -> str:
+    return f"{NOMBRES_DIA[fecha.day_of_week].lower()} {fecha:%d/%m}"
+
+
+def _tramos(fechas: list[pd.Timestamp]) -> str:
+    """[lun, mar, mié, vie] -> 'del lunes 04/05 al miércoles 06/05 y el viernes 08/05'."""
+    tramos, inicio, fin = [], fechas[0], fechas[0]
+    for fecha in fechas[1:] + [None]:
+        if fecha is not None and fecha - fin == pd.Timedelta(days=1):
+            fin = fecha
+            continue
+        tramos.append(f"el {_dia(inicio)}" if inicio == fin else f"del {_dia(inicio)} al {_dia(fin)}")
+        if fecha is not None:
+            inicio = fin = fecha
+    return tramos[0] if len(tramos) == 1 else ", ".join(tramos[:-1]) + " y " + tramos[-1]
+
+
+def frase_fechas_especiales(etiquetas: dict[pd.Timestamp, list[str]], en_el_modelo: bool | None) -> str | None:
+    """Avisa qué días de la semana son especiales y si el pronóstico los tiene en cuenta.
+
+    `etiquetas` es {fecha: ["🎉 Feriado", ...]}. `en_el_modelo`: True si el
+    modelo usa las variables de fechas especiales, False si se probaron y no
+    mejoraban el error, None si no se probaron.
+    """
+    if not etiquetas:
+        return None
+    por_marca: dict[str, list[pd.Timestamp]] = {}
+    for fecha, marcas in sorted(etiquetas.items()):
+        for marca in marcas:
+            por_marca.setdefault(marca, []).append(pd.Timestamp(fecha))
+    frase = "Fechas especiales: " + "; ".join(f"{marca} {_tramos(dias)}" for marca, dias in por_marca.items()) + "."
+    if en_el_modelo:
+        frase += " El pronóstico las tiene en cuenta porque en las semanas pasadas mejoraban el resultado."
+    elif en_el_modelo is False:
+        frase += (
+            " En tus datos pasados estas fechas no cambiaban la demanda de forma clara, así que el "
+            "pronóstico las trata como días normales. Revisa esos días por si esta vez es distinto."
+        )
+    return frase

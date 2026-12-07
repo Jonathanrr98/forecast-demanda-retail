@@ -1,0 +1,7 @@
+demo,variante,semanas_prueba,wape_total,wape_feriados_y_cercanos,horas_feriados_y_cercanos,wape_fechas_especiales,horas_fechas_especiales
+Tienda online (UCI),Sin fechas especiales (modelo anterior),51,0.3588064007469,0.48980239319812224,107,0.4479429148085058,304
+Tienda online (UCI),Con feriados,51,0.3601071523409067,0.4978768423751402,107,0.45062804625267383,304
+Tienda online (UCI),Con feriados y fechas comerciales,51,0.3602372266837781,0.5029065997825405,107,0.4521285649891364,304
+Panadería (Edimburgo),Sin fechas especiales (modelo anterior),16,0.37999914122219547,0.5166784913706798,60,0.38458213138799247,185
+Panadería (Edimburgo),Con feriados,16,0.37963614124830036,0.50972415634178,60,0.3821000439986346,185
+Panadería (Edimburgo),Con feriados y fechas comerciales,16,0.38052594154897,0.5060847938103158,60,0.3808067041309499,185

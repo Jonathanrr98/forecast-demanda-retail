@@ -84,9 +84,10 @@ class ModeloCuantiles:
 
     nombre = "gradient_boosting"
 
-    def __init__(self, cuantiles: list[float], semilla: int = 42):
+    def __init__(self, cuantiles: list[float], semilla: int = 42, columnas: list[str] | None = None):
         self.cuantiles = cuantiles
         self.semilla = semilla
+        self.columnas = list(columnas or FEATURES)
         self.modelos: dict[float, HistGradientBoostingRegressor] = {}
 
     def _nuevo(self, cuantil: float) -> HistGradientBoostingRegressor:
@@ -102,13 +103,13 @@ class ModeloCuantiles:
         )
 
     def fit(self, entrenamiento: pd.DataFrame) -> "ModeloCuantiles":
-        X, y = entrenamiento[FEATURES], entrenamiento["y"]
+        X, y = entrenamiento[self.columnas], entrenamiento["y"]
         for q in self.cuantiles:
             self.modelos[q] = self._nuevo(q).fit(X, y)
         return self
 
     def predict(self, datos: pd.DataFrame) -> pd.DataFrame:
-        X = datos[FEATURES]
+        X = datos[getattr(self, "columnas", FEATURES)]
         salida = pd.DataFrame(index=datos.index)
         for q in sorted(self.cuantiles):
             salida[_columna(q)] = np.clip(self.modelos[q].predict(X), 0, None)
@@ -121,8 +122,8 @@ class ModeloCuantiles:
 METODOS = ["naive_estacional", "promedio_4sem", "gradient_boosting"]
 
 
-def crear_metodo(nombre: str, cuantiles: list[float], semilla: int = 42):
-    """Crea un método de pronóstico por nombre."""
+def crear_metodo(nombre: str, cuantiles: list[float], semilla: int = 42, columnas: list[str] | None = None):
+    """Crea un método de pronóstico por nombre. `columnas` son las variables del modelo."""
     if nombre == "gradient_boosting":
-        return ModeloCuantiles(cuantiles, semilla)
+        return ModeloCuantiles(cuantiles, semilla, columnas)
     return Baseline(nombre, cuantiles)

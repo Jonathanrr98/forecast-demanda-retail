@@ -34,6 +34,20 @@ DEFAULTS = {
         "cierra_en_feriados": True,
         "dias_cerrados": [],  # fechas puntuales "AAAA-MM-DD"
     },
+    # Feriados y fechas comerciales como variables del modelo
+    # (ver fechas_especiales.py).
+    "fechas_especiales": {
+        # "auto": se prueban con y sin estas variables en las semanas pasadas y
+        # se usan solo si bajan el error. True o False fuerzan la decisión.
+        "usar": "auto",
+        # En "auto", cuánto tiene que bajar el error (WAPE) para usarlas.
+        "mejora_minima": 0.002,
+        "feriados": True,
+        "comerciales": "auto",  # las habituales del país de los feriados
+        "dias_cobro": [1, 5],
+        "inicio_clases": None,  # "MM-DD"; None usa la del país
+        "aguinaldo": None,  # lista de "MM-DD"; None usa la del país
+    },
     "demanda": {
         "variable": "tickets",  # "tickets" (pedidos únicos) o "unidades"
         "nombre": "pedidos",  # cómo se llama la demanda en gráficos: pedidos, clientes...

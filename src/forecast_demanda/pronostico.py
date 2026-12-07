@@ -42,15 +42,30 @@ def entrenar(config: dict) -> dict:
     return artefacto
 
 
+def _con_features(serie: pd.DataFrame, config: dict) -> pd.DataFrame:
+    return features.agregar_features(
+        serie,
+        config["demanda"]["variable"],
+        config.get("fechas_especiales"),
+        config["calendario"].get("pais_feriados"),
+        config["calendario"].get("subdivision_feriados"),
+    )
+
+
 def entrenar_serie(serie: pd.DataFrame, horarios: dict, config: dict) -> dict:
     """Igual que `entrenar`, pero a partir de una serie ya armada y sin guardar.
 
     Lo usa la app web, que recibe los datos en memoria.
     """
-    tabla = features.agregar_features(serie, config["demanda"]["variable"])
+    tabla = _con_features(serie, config)
     config_modelo = config["modelo"]
+    columnas_con = features.columnas_modelo(config)
+    columnas_sin = list(features.FEATURES)
+    config_fechas = config.get("fechas_especiales", {})
+    usar_fechas = config_fechas.get("usar", "auto")
+    mejora_minima = config_fechas.get("mejora_minima", 0.002)
 
-    metodos, metricas, backtests, ajustes, calibraciones = {}, {}, [], {}, []
+    metodos, metricas, backtests, ajustes, calibraciones, decisiones = {}, {}, [], {}, [], {}
     for sucursal, del_local in tabla.groupby("sucursal"):
         modelables = del_local[features.filas_modelables(del_local)]
         semanas_historia = modelables["semana"].nunique()
@@ -63,9 +78,13 @@ def entrenar_serie(serie: pd.DataFrame, horarios: dict, config: dict) -> dict:
             # Poca historia para evaluar y entrenar un modelo: se usa el
             # baseline más robusto, sin backtesting.
             elegido = "promedio_4sem"
+            columnas = columnas_sin
             print(f"[{sucursal}] {semanas_historia} semanas de historia: se usa {elegido}.")
         else:
-            resultado = evaluacion.backtest(del_local, config_modelo)
+            columnas, decisiones[sucursal] = _elegir_variables(
+                del_local, config_modelo, columnas_sin, columnas_con, usar_fechas, mejora_minima
+            )
+            resultado = evaluacion.backtest(del_local, config_modelo, columnas=columnas)
             if config_modelo.get("calibrar", True):
                 resultado, cobertura = calibracion.calibrar_backtest(
                     resultado, evaluacion.METODOS, config_modelo["cuantiles"],
@@ -80,7 +99,7 @@ def entrenar_serie(serie: pd.DataFrame, horarios: dict, config: dict) -> dict:
             print(f"[{sucursal}] métricas de backtesting:\n{metricas[sucursal].round(3)}")
             print(f"[{sucursal}] método elegido: {elegido}")
 
-        metodo = crear_metodo(elegido, config_modelo["cuantiles"], config_modelo["semilla"])
+        metodo = crear_metodo(elegido, config_modelo["cuantiles"], config_modelo["semilla"], columnas)
         metodos[sucursal] = metodo.fit(modelables)
 
     return {
@@ -95,7 +114,44 @@ def entrenar_serie(serie: pd.DataFrame, horarios: dict, config: dict) -> dict:
         # después de calibrar en las semanas de prueba.
         "ajustes_cuantiles": ajustes,
         "calibracion": pd.concat(calibraciones, ignore_index=True) if calibraciones else None,
+        # Si se usaron las variables de feriados y fechas comerciales, y por qué.
+        "fechas_especiales": decisiones,
     }
+
+
+def _elegir_variables(
+    datos: pd.DataFrame,
+    config_modelo: dict,
+    columnas_sin: list[str],
+    columnas_con: list[str],
+    usar,
+    mejora_minima: float = 0.002,
+) -> tuple[list[str], dict]:
+    """Decide si el modelo usa las variables de fechas especiales.
+
+    Con `usar: "auto"` se prueban las dos versiones del gradient boosting en
+    las semanas pasadas (solo el P50, para que sea rápido) y se usan las
+    fechas especiales solo si bajan el error al menos `mejora_minima` (0,2
+    puntos de WAPE por defecto). Así una diferencia por azar no agrega
+    variables. No siempre ayudan: en las demos casi no cambian nada.
+    """
+    if columnas_con == columnas_sin or usar is False:
+        return columnas_sin, {"usadas": False, "motivo": "desactivadas"}
+    if usar is True:
+        return columnas_con, {"usadas": True, "motivo": "activadas en la configuración"}
+    rapido = {**config_modelo, "cuantiles": [0.5]}
+    errores = {}
+    for nombre, columnas in (("sin", columnas_sin), ("con", columnas_con)):
+        prueba = evaluacion.backtest(datos, rapido, ["gradient_boosting"], columnas)
+        errores[nombre] = evaluacion.wape(prueba["real"], prueba["gradient_boosting_p50"])
+    usadas = errores["con"] <= errores["sin"] - mejora_minima
+    decision = {
+        "usadas": usadas,
+        "motivo": "bajan el error" if usadas else "no bajan el error",
+        "error_sin": errores["sin"],
+        "error_con": errores["con"],
+    }
+    return (columnas_con if usadas else columnas_sin), decision
 
 
 def semana_por_defecto(serie: pd.DataFrame) -> pd.Timestamp:
@@ -179,7 +235,7 @@ def _pronosticar_semana(artefacto: dict, serie: pd.DataFrame, config: dict, sema
         historia["cerrado"] = historia["cerrado"].astype("boolean").fillna(False).astype(bool)
         historia["fecha"] = historia["fecha_hora"].dt.normalize()
 
-        tabla = features.agregar_features(pd.concat([historia, futura], ignore_index=True), config["demanda"]["variable"])
+        tabla = _con_features(pd.concat([historia, futura], ignore_index=True), config)
         a_pronosticar = tabla[(tabla["semana"] == semana) & tabla["abierto"]]
         pronostico = metodo.predict(a_pronosticar)
         if artefacto.get("ajustes_cuantiles", {}).get(sucursal):
